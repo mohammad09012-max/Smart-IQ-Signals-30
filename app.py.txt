@@ -1,0 +1,50 @@
+
+import os
+import requests
+from flask import Flask, request, jsonify
+
+app = Flask(__name__)
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID")
+
+@app.route("/")
+def home():
+return "Smart IQ Signals 30 is running!"
+
+@app.route("/health")
+def health():
+return jsonify({"status": "OK"})
+
+@app.route("/tradingview-webhook", methods=["POST"])
+def signal():
+data = request.get_json(silent=True) or {}
+
+symbol = data.get("symbol", "Unknown")
+action = data.get("signal", "Unknown").upper()
+price = data.get("price", "N/A")
+
+if action not in ["CALL", "PUT"]:
+return jsonify({"error": "Invalid signal"}), 400
+
+message = (
+"Smart IQ Signals 30\n"
+f"Signal: {action}\n"
+f"Asset: {symbol}\n"
+f"Price: {price}\n"
+"Analysis alert only. No trade executed."
+)
+
+if not TOKEN or not CHAT_ID:
+return jsonify({"error": "Telegram settings missing"}), 500
+
+response = requests.post(
+f"https://api.telegram.org/bot{TOKEN}/sendMessage",
+json={"chat_id": CHAT_ID, "text": message},
+timeout=15
+)
+
+return jsonify({"sent": response.ok})
+
+if __name__ == "__main__":
+app.run(host="0.0.0.0", port=int(os.environ.get("PORT", 8080)))
