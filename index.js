@@ -35,6 +35,11 @@ const MONITOR_INTERVAL = 60000;
 const TRADE_DURATION = "دقيقة واحدة";
 const MIN_ADX = 20;
 
+// إعدادات فلتر التقلبات
+const VOLATILITY_PERIOD = 14;
+const MAX_CANDLE_RATIO = 2;
+const MAX_ATR_RATIO = 1.5;
+
 // جلب بيانات السوق
 async function getCandles(marketKey) {
   const market = markets[marketKey];
@@ -190,6 +195,88 @@ function calculateADX(candles, period = 14) {
   }
 
   return adx;
+}
+
+// فلتر التقلبات ATR 14
+function calculateVolatilityFilter(candles, period = VOLATILITY_PERIOD) {
+  if (candles.length < period * 2 + 2) {
+    throw new Error("بيانات فلتر التقلبات غير كافية.");
+  }
+
+  const trueRanges = [];
+
+  for (let i = 1; i < candles.length; i++) {
+    const high = Number(candles[i].high);
+    const low = Number(candles[i].low);
+    const previousClose = Number(candles[i - 1].close);
+
+    const tr = Math.max(
+      high - low,
+      Math.abs(high - previousClose),
+      Math.abs(low - previousClose)
+    );
+
+    trueRanges.push(tr);
+  }
+
+  const latestTR = trueRanges[trueRanges.length - 1];
+
+  const previousRanges = trueRanges.slice(
+    -(period + 1),
+    -1
+  );
+
+  const averagePreviousTR =
+    previousRanges.reduce((a, b) => a + b, 0) / period;
+
+  const recentATRValues = trueRanges.slice(-period);
+
+  const recentATR =
+    recentATRValues.reduce((a, b) => a + b, 0) / period;
+
+  const previousATRValues = trueRanges.slice(
+    -(period * 2),
+    -period
+  );
+
+  const previousATR =
+    previousATRValues.reduce((a, b) => a + b, 0) / period;
+
+  const candleRatio = averagePreviousTR === 0
+    ? 0
+    : latestTR / averagePreviousTR;
+
+  const atrRatio = previousATR === 0
+    ? 0
+    : recentATR / previousATR;
+
+  const abnormalCandle = candleRatio >= MAX_CANDLE_RATIO;
+  const risingVolatility = atrRatio >= MAX_ATR_RATIO;
+
+  const blocked = abnormalCandle || risingVolatility;
+
+  let reason = "التقلبات ضمن الحدود المحددة.";
+
+  if (abnormalCandle && risingVolatility) {
+    reason = "شمعة غير طبيعية مع ارتفاع متوسط التقلبات.";
+  } else if (abnormalCandle) {
+    reason = "تم اكتشاف شمعة ذات حركة غير طبيعية.";
+  } else if (risingVolatility) {
+    reason = "ارتفاع كبير في متوسط التقلبات.";
+  }
+
+  return {
+    blocked,
+    latestTR,
+    averagePreviousTR,
+    recentATR,
+    previousATR,
+    candleRatio,
+    atrRatio,
+    abnormalCandle,
+    risingVolatility,
+    reason
+  };
 }
 
 // Stochastic 14,3,3
@@ -378,6 +465,8 @@ function analyzeMarket(candles, prices) {
   const stochastic = calculateStochastic(candles, 14, 3, 3);
   const bollinger = calculateBollingerBands(prices, 20, 2);
 
+  const volatility = calculateVolatilityFilter(candles);
+
   const price = prices[prices.length - 1];
 
   const supportResistance = calculateSupportResistance(
@@ -393,7 +482,11 @@ function analyzeMarket(candles, prices) {
   let signal = null;
   let reason = "شروط الدخول غير مكتملة.";
 
-  if (adx < MIN_ADX) {
+  // فلتر التقلبات له الأولوية
+  if (volatility.blocked) {
+    reason = "⛔ تم منع الإشارة بسبب ارتفاع التقلبات: " +
+      volatility.reason;
+  } else if (adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب مؤشر ADX.";
   } else if (
     ema9 > ema21 &&
@@ -402,7 +495,7 @@ function analyzeMarket(candles, prices) {
     candleClose > candleOpen
   ) {
     signal = "CALL";
-    reason = "اتجاه صاعد مع تأكيد RSI وADX وشمعة صاعدة.";
+    reason = "اتجاه صاعد مع تأكيد RSI وADX وشمعة صاعدة والتقلبات مقبولة.";
   } else if (
     ema9 < ema21 &&
     rsi >= 32 &&
@@ -410,7 +503,7 @@ function analyzeMarket(candles, prices) {
     candleClose < candleOpen
   ) {
     signal = "PUT";
-    reason = "اتجاه هابط مع تأكيد RSI وADX وشمعة هابطة.";
+    reason = "اتجاه هابط مع تأكيد RSI وADX وشمعة هابطة والتقلبات مقبولة.";
   }
 
   return {
@@ -423,6 +516,7 @@ function analyzeMarket(candles, prices) {
     stochastic,
     bollinger,
     supportResistance,
+    volatility,
     price,
     candleTime: lastCandle.datetime
   };
@@ -437,6 +531,11 @@ function formatAnalysis(marketKey, result) {
     : "⏸️ لا توجد إشارة";
 
   const sr = result.supportResistance;
+  const vf = result.volatility;
+
+  const volatilityText = vf.blocked
+    ? "🔴 مرتفع - الإشارات متوقفة"
+    : "🟢 طبيعي - يسمح بالتحليل";
 
   return (
     "📊 SMART IQ SIGNALS 30\n\n" +
@@ -452,6 +551,13 @@ function formatAnalysis(marketKey, result) {
     "حالة الزخم: " +
     getStochasticStatus(result.stochastic.k, result.stochastic.d) +
     "\n\n" +
+
+    "فلتر التقلبات ATR 14\n" +
+    "الحالة: " + volatilityText + "\n" +
+    "ATR الحالي: " + vf.recentATR.toFixed(5) + "\n" +
+    "نسبة الشمعة: " + vf.candleRatio.toFixed(2) + "x\n" +
+    "نسبة ATR: " + vf.atrRatio.toFixed(2) + "x\n" +
+    "السبب: " + vf.reason + "\n\n" +
 
     "Bollinger Bands (20,2)\n" +
     "الحد العلوي: " + result.bollinger.upper.toFixed(5) + "\n" +
@@ -474,7 +580,8 @@ function formatAnalysis(marketKey, result) {
     "السبب: " + result.reason + "\n\n" +
     "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فاصل البيانات: دقيقة واحدة\n\n" +
-    "ملاحظة: Stochastic وBollinger والدعم والمقاومة للعرض فقط حالياً.\n" +
+    "ملاحظة: Stochastic وBollinger والدعم والمقاومة للعرض فقط.\n" +
+    "فلتر التقلبات يمنع الإشارات عند ارتفاع الخطر.\n" +
     "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
   );
 }
@@ -514,6 +621,9 @@ bot.onText(/\/status/, (msg) => {
     "السوق الحالي: " + markets[selectedMarket].symbol + "\n" +
     "مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فلتر ADX: " + MIN_ADX + "\n" +
+    "فلتر التقلبات: ATR 14 مفعل\n" +
+    "حد الشمعة: " + MAX_CANDLE_RATIO + "x\n" +
+    "حد ATR: " + MAX_ATR_RATIO + "x\n" +
     "Stochastic: مفعل للعرض\n" +
     "Bollinger Bands: مفعل للعرض\n" +
     "الدعم والمقاومة: مفعل للعرض\n" +
@@ -579,6 +689,7 @@ bot.on("callback_query", async (query) => {
     markets[marketKey].name +
     "\nالرمز: " + markets[marketKey].symbol +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
+    "\nفلتر التقلبات: ATR 14 مفعل" +
     "\n\nأرسل /analyze لبدء التحليل."
   );
 });
@@ -624,6 +735,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     "\nالفحص كل دقيقة." +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nفلتر ADX: " + MIN_ADX +
+    "\nفلتر التقلبات: ATR 14 مفعل" +
     "\nStochastic: مفعل للعرض" +
     "\nBollinger Bands: مفعل للعرض" +
     "\nالدعم والمقاومة: مفعل للعرض" +
@@ -641,6 +753,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
       const { candles, prices } = await getCandles(marketKey);
       const result = analyzeMarket(candles, prices);
       const sr = result.supportResistance;
+      const vf = result.volatility;
 
       if (result.signal) {
         const signalKey =
@@ -661,6 +774,8 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\nالسعر: " + result.price +
             "\nRSI: " + result.rsi.toFixed(2) +
             "\nADX: " + result.adx.toFixed(2) +
+            "\nATR: " + vf.recentATR.toFixed(5) +
+            "\nحالة التقلبات: طبيعية" +
             "\nStochastic %K: " + result.stochastic.k.toFixed(2) +
             "\nStochastic %D: " + result.stochastic.d.toFixed(2) +
             "\nحالة الزخم: " +
@@ -680,6 +795,12 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\n\n⚠️ إشارة تجريبية وليست ضماناً للربح."
           );
         }
+      } else if (vf.blocked) {
+        console.log(
+          "Signal blocked by volatility filter:",
+          markets[marketKey].symbol,
+          vf.reason
+        );
       }
 
       if (monitorChecks >= MAX_MONITOR_CHECKS) {
