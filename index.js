@@ -7,26 +7,65 @@ const axios = require("axios");
 
 const token = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 10000;
+const API_URL = "https://api.twelvedata.com";
 
 if (!token) {
   console.error("BOT_TOKEN is missing");
   process.exit(1);
 }
 
+if (!process.env.TWELVE_DATA_API_KEY) {
+  console.error("TWELVE_DATA_API_KEY is missing");
+  process.exit(1);
+}
+
 const bot = new TelegramBot(token, { polling: true });
 
+const markets = {
+  GOLD: { name: "الذهب", symbol: "XAU/USD" },
+  EURUSD: { name: "اليورو/الدولار", symbol: "EUR/USD" },
+  GBPUSD: { name: "الجنيه/الدولار", symbol: "GBP/USD" },
+  USDJPY: { name: "الدولار/الين", symbol: "USD/JPY" },
+  SEI: { name: "عملة SEI", symbol: "SEI/USDT" }
+};
+
+let selectedMarket = "GOLD";
 let monitorInterval = null;
-let lastSignal = null;
-let lastCheckTime = 0;
+let monitorChecks = 0;
+let lastSignalKey = null;
+let isChecking = false;
 
-const API_URL = "https://api.twelvedata.com";
+const MAX_MONITOR_CHECKS = 20;
+const MONITOR_INTERVAL = 60000;
 
-async function getGoldCandles() {
+function getMarketKeyboard() {
+  return {
+    reply_markup: {
+      inline_keyboard: [
+        [
+          { text: "🟡 الذهب", callback_data: "market_GOLD" },
+          { text: "💶 EUR/USD", callback_data: "market_EURUSD" }
+        ],
+        [
+          { text: "💷 GBP/USD", callback_data: "market_GBPUSD" },
+          { text: "💴 USD/JPY", callback_data: "market_USDJPY" }
+        ],
+        [
+          { text: "🔵 SEI/USDT", callback_data: "market_SEI" }
+        ]
+      ]
+    }
+  };
+}
+
+async function getCandles(marketKey) {
+  const market = markets[marketKey];
+
   const response = await axios.get(
     API_URL + "/time_series",
     {
       params: {
-        symbol: "XAU/USD",
+        symbol: market.symbol,
         interval: "1min",
         outputsize: 60,
         apikey: process.env.TWELVE_DATA_API_KEY
@@ -37,11 +76,11 @@ async function getGoldCandles() {
 
   if (!response.data.values || response.data.values.length < 40) {
     throw new Error(
-      response.data.message || "بيانات الشموع غير كافية"
+      response.data.message ||
+      "البيانات غير كافية أو الرمز غير مدعوم."
     );
   }
 
-  // ترتيب الشموع من الأقدم إلى الأحدث
   const candles = response.data.values
     .slice()
     .reverse()
@@ -50,7 +89,7 @@ async function getGoldCandles() {
   const prices = candles.map(c => Number(c.close));
 
   if (prices.some(p => !Number.isFinite(p))) {
-    throw new Error("بيانات الأسعار غير صالحة");
+    throw new Error("بيانات الأسعار غير صالحة.");
   }
 
   return { candles, prices };
@@ -121,7 +160,7 @@ function analyzeMarket(candles, prices) {
     candleClose > candleOpen
   ) {
     signal = "CALL";
-    reason = "اتجاه صاعد + تأكيد RSI + شمعة صاعدة.";
+    reason = "اتجاه صاعد مع تأكيد RSI وشمعة صاعدة.";
   } else if (
     ema9 < ema21 &&
     rsi >= 32 &&
@@ -129,133 +168,136 @@ function analyzeMarket(candles, prices) {
     candleClose < candleOpen
   ) {
     signal = "PUT";
-    reason = "اتجاه هابط + تأكيد RSI + شمعة هابطة.";
-  }
-
-  // اختيار المدة بشكل تجريبي وليس قاعدة مثبتة
-  let duration = 30;
-
-  if (signal === "CALL" && rsi >= 50 && rsi <= 55) {
-    duration = 45;
-  } else if (signal === "PUT" && rsi >= 45 && rsi < 50) {
-    duration = 45;
+    reason = "اتجاه هابط مع تأكيد RSI وشمعة هابطة.";
   }
 
   return {
     signal,
     reason,
-    duration,
     ema9,
     ema21,
     rsi,
-    price: prices[prices.length - 1]
+    price: prices[prices.length - 1],
+    candleTime: lastCandle.datetime
   };
 }
 
-// أمر البداية
+function formatAnalysis(marketKey, result) {
+  const market = markets[marketKey];
+
+  const signalText = result.signal
+    ? (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT")
+    : "⏸️ لا توجد إشارة";
+
+  return (
+    "📊 SMART IQ SIGNALS 30\n\n" +
+    "السوق: " + market.name + "\n" +
+    "الرمز: " + market.symbol + "\n\n" +
+    "السعر: " + result.price + "\n" +
+    "EMA 9: " + result.ema9.toFixed(5) + "\n" +
+    "EMA 21: " + result.ema21.toFixed(5) + "\n" +
+    "RSI 14: " + result.rsi.toFixed(2) + "\n\n" +
+    "النتيجة: " + signalText + "\n" +
+    "السبب: " + result.reason + "\n\n" +
+    "فاصل البيانات: دقيقة واحدة\n" +
+    "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
+  );
+}
+
+async function runAnalysis(chatId, marketKey) {
+  const { candles, prices } = await getCandles(marketKey);
+  const result = analyzeMarket(candles, prices);
+
+  await bot.sendMessage(
+    chatId,
+    formatAnalysis(marketKey, result)
+  );
+
+  return result;
+}
+
 bot.onText(/\/start/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
     "مرحباً بك في Smart IQ Signals 30 🚀\n\n" +
     "الأوامر المتاحة:\n" +
-    "/status\n" +
-    "/markets\n" +
-    "/gold\n" +
-    "/analyze\n" +
-    "/startmonitor\n" +
-    "/stopmonitor"
+    "/markets - اختيار السوق\n" +
+    "/analyze - تحليل السوق المختار\n" +
+    "/status - حالة البوت\n" +
+    "/startmonitor - بدء المراقبة\n" +
+    "/stopmonitor - إيقاف المراقبة"
   );
 });
 
-// حالة النظام
 bot.onText(/\/status/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    "🟢 Smart IQ Signals 30 يعمل بنجاح."
+    "🟢 البوت يعمل بنجاح.\n" +
+    "السوق الحالي: " + markets[selectedMarket].symbol + "\n" +
+    "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
 
-// الأسواق
 bot.onText(/\/markets/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    "الأسواق المستهدفة:\nForex\nCrypto\nGold & Oil\nIndices"
+    "اختر السوق الذي تريد تحليله:",
+    getMarketKeyboard()
   );
 });
 
-// سعر الذهب
-bot.onText(/\/gold/, async (msg) => {
-  try {
-    const response = await axios.get(
-      API_URL + "/price",
-      {
-        params: {
-          symbol: "XAU/USD",
-          apikey: process.env.TWELVE_DATA_API_KEY
-        },
-        timeout: 15000
-      }
-    );
+bot.on("callback_query", async (query) => {
+  const data = query.data || "";
 
-    if (response.data.price) {
-      await bot.sendMessage(
-        msg.chat.id,
-        "🟡 GOLD XAU/USD\nالسعر الحالي: " +
-        response.data.price
-      );
-    } else {
-      await bot.sendMessage(
-        msg.chat.id,
-        "تعذر جلب السعر: " + JSON.stringify(response.data)
-      );
-    }
-  } catch (error) {
-    await bot.sendMessage(
-      msg.chat.id,
-      "تعذر الاتصال بمصدر بيانات الذهب."
-    );
+  if (!data.startsWith("market_")) return;
+
+  const marketKey = data.replace("market_", "");
+
+  if (!markets[marketKey]) {
+    return bot.answerCallbackQuery(query.id, {
+      text: "السوق غير معروف."
+    });
   }
+
+  if (monitorInterval) {
+    clearInterval(monitorInterval);
+    monitorInterval = null;
+  }
+
+  selectedMarket = marketKey;
+  lastSignalKey = null;
+  monitorChecks = 0;
+
+  await bot.answerCallbackQuery(query.id, {
+    text: "تم اختيار السوق."
+  });
+
+  await bot.sendMessage(
+    query.message.chat.id,
+    "✅ تم اختيار: " +
+    markets[marketKey].name +
+    "\nالرمز: " + markets[marketKey].symbol +
+    "\n\nأرسل /analyze لبدء التحليل."
+  );
 });
 
-// التحليل اليدوي
 bot.onText(/\/analyze/, async (msg) => {
   try {
     await bot.sendMessage(
       msg.chat.id,
-      "🔎 جارٍ تحليل الذهب XAU/USD..."
+      "🔎 جارٍ تحليل " + markets[selectedMarket].symbol + "..."
     );
 
-    const { candles, prices } = await getGoldCandles();
-    const result = analyzeMarket(candles, prices);
-
-    const signalText = result.signal
-      ? (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT")
-      : "⏸️ لا توجد إشارة";
-
-    const message =
-      "📊 Smart IQ Signals 30\n" +
-      "🟡 GOLD XAU/USD\n\n" +
-      "السعر: " + result.price + "\n" +
-      "EMA 9: " + result.ema9.toFixed(3) + "\n" +
-      "EMA 21: " + result.ema21.toFixed(3) + "\n" +
-      "RSI 14: " + result.rsi.toFixed(2) + "\n\n" +
-      "النتيجة: " + signalText + "\n" +
-      "المدة التجريبية: " + result.duration + " ثانية\n" +
-      "السبب: " + result.reason + "\n\n" +
-      "فاصل البيانات: دقيقة واحدة\n" +
-      "⚠️ تحليل تجريبي وليس ضماناً للربح.";
-
-    await bot.sendMessage(msg.chat.id, message);
+    await runAnalysis(msg.chat.id, selectedMarket);
 
   } catch (error) {
     await bot.sendMessage(
       msg.chat.id,
-      "تعذر إجراء التحليل.\nالسبب: " + error.message
+      "تعذر التحليل.\n" + error.message
     );
   }
 });
 
-// بدء المراقبة
 bot.onText(/\/startmonitor/, async (msg) => {
   if (monitorInterval) {
     return bot.sendMessage(
@@ -265,75 +307,114 @@ bot.onText(/\/startmonitor/, async (msg) => {
   }
 
   const chatId = msg.chat.id;
+  const marketKey = selectedMarket;
+
+  monitorChecks = 0;
+  lastSignalKey = null;
 
   await bot.sendMessage(
     chatId,
-    "🟢 بدأت مراقبة الذهب XAU/USD.\n" +
-    "سيتم الفحص كل 30 ثانية."
+    "🟢 بدأت مراقبة " + markets[marketKey].symbol +
+    "\nالفحص كل دقيقة." +
+    "\nستتوقف المراقبة تلقائياً بعد 20 فحصاً."
   );
 
-  async function checkGold() {
+  async function checkMarket() {
+    if (isChecking || !monitorInterval && monitorChecks > 0) {
+      return;
+    }
+
+    isChecking = true;
+
     try {
-      if (Date.now() - lastCheckTime < 29000) return;
+      monitorChecks++;
 
-      lastCheckTime = Date.now();
-
-      const { candles, prices } = await getGoldCandles();
+      const { candles, prices } = await getCandles(marketKey);
       const result = analyzeMarket(candles, prices);
 
-      if (!result.signal || result.signal === lastSignal) {
-        return;
+      if (result.signal) {
+        const signalKey =
+          marketKey + "_" +
+          result.candleTime + "_" +
+          result.signal;
+
+        if (signalKey !== lastSignalKey) {
+          lastSignalKey = signalKey;
+
+          await bot.sendMessage(
+            chatId,
+            "🚨 SMART IQ SIGNALS 30\n\n" +
+            "السوق: " + markets[marketKey].name + "\n" +
+            "الرمز: " + markets[marketKey].symbol + "\n\n" +
+            "الإشارة: " +
+            (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT") +
+            "\nالسعر: " + result.price +
+            "\nRSI: " + result.rsi.toFixed(2) +
+            "\nEMA 9: " + result.ema9.toFixed(5) +
+            "\nEMA 21: " + result.ema21.toFixed(5) +
+            "\n\nفاصل البيانات: دقيقة واحدة" +
+            "\n⚠️ إشارة تجريبية وليست ضماناً للربح."
+          );
+        }
       }
 
-      lastSignal = result.signal;
+      if (monitorChecks >= MAX_MONITOR_CHECKS) {
+        clearInterval(monitorInterval);
+        monitorInterval = null;
 
-      const signalText =
-        result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT";
-
-      const message =
-        "🚨 SMART IQ SIGNALS 30\n\n" +
-        "🟡 GOLD XAU/USD\n\n" +
-        "الإشارة: " + signalText + "\n" +
-        "المدة التجريبية: " + result.duration + " ثانية\n\n" +
-        "السعر: " + result.price + "\n" +
-        "EMA 9: " + result.ema9.toFixed(3) + "\n" +
-        "EMA 21: " + result.ema21.toFixed(3) + "\n" +
-        "RSI: " + result.rsi.toFixed(2) + "\n\n" +
-        "السبب: " + result.reason + "\n\n" +
-        "⚠️ إشارة تجريبية وليست ضماناً للربح.";
-
-      await bot.sendMessage(chatId, message);
+        await bot.sendMessage(
+          chatId,
+          "⏹️ انتهت جلسة المراقبة التجريبية بعد 20 فحصاً."
+        );
+      }
 
     } catch (error) {
       console.error("Monitor error:", error.message);
+
+      await bot.sendMessage(
+        chatId,
+        "تعذر جلب بيانات السوق: " + error.message
+      );
+
+      if (monitorChecks >= MAX_MONITOR_CHECKS) {
+        clearInterval(monitorInterval);
+        monitorInterval = null;
+      }
+
+    } finally {
+      isChecking = false;
     }
   }
 
-  await checkGold();
+  monitorInterval = setInterval(
+    checkMarket,
+    MONITOR_INTERVAL
+  );
 
-  monitorInterval = setInterval(checkGold, 30000);
+  await checkMarket();
 });
 
-// إيقاف المراقبة
 bot.onText(/\/stopmonitor/, (msg) => {
   if (monitorInterval) {
     clearInterval(monitorInterval);
     monitorInterval = null;
-    lastSignal = null;
 
-    return bot.sendMessage(
+    bot.sendMessage(
       msg.chat.id,
-      "⏹️ تم إيقاف مراقبة الذهب."
+      "⏹️ تم إيقاف المراقبة."
+    );
+  } else {
+    bot.sendMessage(
+      msg.chat.id,
+      "المراقبة متوقفة بالفعل."
     );
   }
-
-  bot.sendMessage(
-    msg.chat.id,
-    "المراقبة متوقفة بالفعل."
-  );
 });
 
-// خادم Render
+bot.on("polling_error", (error) => {
+  console.error("Telegram polling error:", error.message);
+});
+
 const server = http.createServer((req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/plain"
@@ -346,6 +427,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
+
 
 
 
