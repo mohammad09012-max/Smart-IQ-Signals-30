@@ -35,26 +35,6 @@ const MONITOR_INTERVAL = 60000;
 const TRADE_DURATION = "دقيقة واحدة";
 const MIN_ADX = 20;
 
-function getMarketKeyboard() {
-  return {
-    reply_markup: {
-      inline_keyboard: [
-        [
-          { text: "🟡 الذهب", callback_data: "market_GOLD" },
-          { text: "💶 EUR/USD", callback_data: "market_EURUSD" }
-        ],
-        [
-          { text: "💷 GBP/USD", callback_data: "market_GBPUSD" },
-          { text: "💴 USD/JPY", callback_data: "market_USDJPY" }
-        ],
-        [
-          { text: "🔵 SOL/USD", callback_data: "market_SOL" }
-        ]
-      ]
-    }
-  };
-}
-
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
@@ -136,7 +116,7 @@ function calculateRSI(prices, period = 14) {
   return 100 - (100 / (1 + rs));
 }
 
-// حساب مؤشر ADX بفترة 14
+// ADX 14
 function calculateADX(candles, period = 14) {
   if (candles.length < period * 2 + 2) {
     throw new Error("عدد الشموع غير كافٍ لحساب ADX.");
@@ -209,11 +189,87 @@ function calculateADX(candles, period = 14) {
   return adx;
 }
 
+// Stochastic 14,3,3
+function calculateStochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
+  const rawK = [];
+
+  for (let i = period - 1; i < candles.length; i++) {
+    const window = candles.slice(i - period + 1, i + 1);
+
+    const highestHigh = Math.max(
+      ...window.map(c => Number(c.high))
+    );
+
+    const lowestLow = Math.min(
+      ...window.map(c => Number(c.low))
+    );
+
+    const close = Number(candles[i].close);
+    const range = highestHigh - lowestLow;
+
+    const value = range === 0
+      ? 50
+      : ((close - lowestLow) / range) * 100;
+
+    rawK.push(value);
+  }
+
+  const kValues = [];
+
+  for (let i = smoothK - 1; i < rawK.length; i++) {
+    const average = rawK
+      .slice(i - smoothK + 1, i + 1)
+      .reduce((a, b) => a + b, 0) / smoothK;
+
+    kValues.push(average);
+  }
+
+  const dValues = [];
+
+  for (let i = smoothD - 1; i < kValues.length; i++) {
+    const average = kValues
+      .slice(i - smoothD + 1, i + 1)
+      .reduce((a, b) => a + b, 0) / smoothD;
+
+    dValues.push(average);
+  }
+
+  if (!kValues.length || !dValues.length) {
+    throw new Error("بيانات Stochastic غير كافية.");
+  }
+
+  return {
+    k: kValues[kValues.length - 1],
+    d: dValues[dValues.length - 1]
+  };
+}
+
+function getStochasticStatus(k, d) {
+  if (k >= 80 && d >= 80) {
+    return "منطقة تشبع شرائي";
+  }
+
+  if (k <= 20 && d <= 20) {
+    return "منطقة تشبع بيعي";
+  }
+
+  if (k > d) {
+    return "الزخم يميل للصعود";
+  }
+
+  if (k < d) {
+    return "الزخم يميل للهبوط";
+  }
+
+  return "زخم محايد";
+}
+
 function analyzeMarket(candles, prices) {
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
   const rsi = calculateRSI(prices, 14);
   const adx = calculateADX(candles, 14);
+  const stochastic = calculateStochastic(candles, 14, 3, 3);
 
   const lastCandle = candles[candles.length - 1];
 
@@ -250,6 +306,7 @@ function analyzeMarket(candles, prices) {
     ema21,
     rsi,
     adx,
+    stochastic,
     price: prices[prices.length - 1],
     candleTime: lastCandle.datetime
   };
@@ -262,6 +319,11 @@ function formatAnalysis(marketKey, result) {
     ? (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT")
     : "⏸️ لا توجد إشارة";
 
+  const stochasticStatus = getStochasticStatus(
+    result.stochastic.k,
+    result.stochastic.d
+  );
+
   return (
     "📊 SMART IQ SIGNALS 30\n\n" +
     "السوق: " + market.name + "\n" +
@@ -270,11 +332,15 @@ function formatAnalysis(marketKey, result) {
     "EMA 9: " + result.ema9.toFixed(5) + "\n" +
     "EMA 21: " + result.ema21.toFixed(5) + "\n" +
     "RSI 14: " + result.rsi.toFixed(2) + "\n" +
-    "ADX 14: " + result.adx.toFixed(2) + "\n\n" +
+    "ADX 14: " + result.adx.toFixed(2) + "\n" +
+    "Stochastic %K: " + result.stochastic.k.toFixed(2) + "\n" +
+    "Stochastic %D: " + result.stochastic.d.toFixed(2) + "\n" +
+    "حالة الزخم: " + stochasticStatus + "\n\n" +
     "النتيجة: " + signalText + "\n" +
     "السبب: " + result.reason + "\n\n" +
     "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فاصل البيانات: دقيقة واحدة\n\n" +
+    "ملاحظة: Stochastic للعرض والمراقبة فقط حالياً.\n" +
     "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
   );
 }
@@ -311,6 +377,7 @@ bot.onText(/\/status/, (msg) => {
     "السوق الحالي: " + markets[selectedMarket].symbol + "\n" +
     "مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فلتر ADX: " + MIN_ADX + "\n" +
+    "Stochastic: مفعل للعرض\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
@@ -319,7 +386,23 @@ bot.onText(/\/markets/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
     "اختر السوق الذي تريد تحليله:",
-    getMarketKeyboard()
+    {
+      reply_markup: {
+        inline_keyboard: [
+          [
+            { text: "🟡 الذهب", callback_data: "market_GOLD" },
+            { text: "💶 EUR/USD", callback_data: "market_EURUSD" }
+          ],
+          [
+            { text: "💷 GBP/USD", callback_data: "market_GBPUSD" },
+            { text: "💴 USD/JPY", callback_data: "market_USDJPY" }
+          ],
+          [
+            { text: "🔵 SOL/USD", callback_data: "market_SOL" }
+          ]
+        ]
+      }
+    }
   );
 });
 
@@ -355,7 +438,6 @@ bot.on("callback_query", async (query) => {
     markets[marketKey].name +
     "\nالرمز: " + markets[marketKey].symbol +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
-    "\nفلتر ADX: " + MIN_ADX +
     "\n\nأرسل /analyze لبدء التحليل."
   );
 });
@@ -399,6 +481,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     "\nالفحص كل دقيقة." +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nفلتر ADX: " + MIN_ADX +
+    "\nStochastic: مفعل للعرض" +
     "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
@@ -432,6 +515,10 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\nالسعر: " + result.price +
             "\nRSI: " + result.rsi.toFixed(2) +
             "\nADX: " + result.adx.toFixed(2) +
+            "\nStochastic %K: " + result.stochastic.k.toFixed(2) +
+            "\nStochastic %D: " + result.stochastic.d.toFixed(2) +
+            "\nحالة الزخم: " +
+            getStochasticStatus(result.stochastic.k, result.stochastic.d) +
             "\nEMA 9: " + result.ema9.toFixed(5) +
             "\nEMA 21: " + result.ema21.toFixed(5) +
             "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
@@ -510,11 +597,3 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
-
-
-
-
-
-
-
-
