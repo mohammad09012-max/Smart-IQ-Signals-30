@@ -35,6 +35,7 @@ const MONITOR_INTERVAL = 60000;
 const TRADE_DURATION = "دقيقة واحدة";
 const MIN_ADX = 20;
 
+// جلب بيانات السوق
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
@@ -72,6 +73,7 @@ async function getCandles(marketKey) {
   return { candles, prices };
 }
 
+// EMA
 function calculateEMA(prices, period) {
   const multiplier = 2 / (period + 1);
 
@@ -86,6 +88,7 @@ function calculateEMA(prices, period) {
   return ema;
 }
 
+// RSI
 function calculateRSI(prices, period = 14) {
   let gains = 0;
   let losses = 0;
@@ -116,6 +119,7 @@ function calculateRSI(prices, period = 14) {
   return 100 - (100 / (1 + rs));
 }
 
+// ADX 14
 function calculateADX(candles, period = 14) {
   if (candles.length < period * 2 + 2) {
     throw new Error("عدد الشموع غير كافٍ لحساب ADX.");
@@ -301,6 +305,71 @@ function calculateBollingerBands(prices, period = 20, multiplier = 2) {
   };
 }
 
+// الدعم والمقاومة التلقائية
+function calculateSupportResistance(candles, currentPrice) {
+  const supports = [];
+  const resistances = [];
+
+  const data = candles.slice(-60);
+  const leftRight = 2;
+
+  for (
+    let i = leftRight;
+    i < data.length - leftRight;
+    i++
+  ) {
+    const high = Number(data[i].high);
+    const low = Number(data[i].low);
+
+    let isHigh = true;
+    let isLow = true;
+
+    for (let j = 1; j <= leftRight; j++) {
+      if (
+        high <= Number(data[i - j].high) ||
+        high <= Number(data[i + j].high)
+      ) {
+        isHigh = false;
+      }
+
+      if (
+        low >= Number(data[i - j].low) ||
+        low >= Number(data[i + j].low)
+      ) {
+        isLow = false;
+      }
+    }
+
+    if (isHigh && high > currentPrice) {
+      resistances.push(high);
+    }
+
+    if (isLow && low < currentPrice) {
+      supports.push(low);
+    }
+  }
+
+  const support = supports.length
+    ? Math.max(...supports)
+    : null;
+
+  const resistance = resistances.length
+    ? Math.min(...resistances)
+    : null;
+
+  return {
+    support,
+    resistance,
+    supportDistance: support === null
+      ? null
+      : currentPrice - support,
+    resistanceDistance: resistance === null
+      ? null
+      : resistance - currentPrice
+  };
+}
+
+// التحليل الكامل
 function analyzeMarket(candles, prices) {
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
@@ -308,6 +377,13 @@ function analyzeMarket(candles, prices) {
   const adx = calculateADX(candles, 14);
   const stochastic = calculateStochastic(candles, 14, 3, 3);
   const bollinger = calculateBollingerBands(prices, 20, 2);
+
+  const price = prices[prices.length - 1];
+
+  const supportResistance = calculateSupportResistance(
+    candles,
+    price
+  );
 
   const lastCandle = candles[candles.length - 1];
 
@@ -346,11 +422,13 @@ function analyzeMarket(candles, prices) {
     adx,
     stochastic,
     bollinger,
-    price: prices[prices.length - 1],
+    supportResistance,
+    price,
     candleTime: lastCandle.datetime
   };
 }
 
+// تنسيق رسالة التحليل
 function formatAnalysis(marketKey, result) {
   const market = markets[marketKey];
 
@@ -358,10 +436,7 @@ function formatAnalysis(marketKey, result) {
     ? (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT")
     : "⏸️ لا توجد إشارة";
 
-  const stochasticStatus = getStochasticStatus(
-    result.stochastic.k,
-    result.stochastic.d
-  );
+  const sr = result.supportResistance;
 
   return (
     "📊 SMART IQ SIGNALS 30\n\n" +
@@ -374,22 +449,37 @@ function formatAnalysis(marketKey, result) {
     "ADX 14: " + result.adx.toFixed(2) + "\n" +
     "Stochastic %K: " + result.stochastic.k.toFixed(2) + "\n" +
     "Stochastic %D: " + result.stochastic.d.toFixed(2) + "\n" +
-    "حالة الزخم: " + stochasticStatus + "\n\n" +
+    "حالة الزخم: " +
+    getStochasticStatus(result.stochastic.k, result.stochastic.d) +
+    "\n\n" +
+
     "Bollinger Bands (20,2)\n" +
     "الحد العلوي: " + result.bollinger.upper.toFixed(5) + "\n" +
     "الخط الأوسط: " + result.bollinger.middle.toFixed(5) + "\n" +
     "الحد السفلي: " + result.bollinger.lower.toFixed(5) + "\n" +
     "موقع السعر: " + result.bollinger.position + "\n" +
     "عرض النطاق: " + result.bollinger.width.toFixed(3) + "%\n\n" +
+
+    "الدعم والمقاومة\n" +
+    "أقرب دعم: " +
+    (sr.support === null ? "غير متوفر" : sr.support.toFixed(5)) + "\n" +
+    "المسافة عن الدعم: " +
+    (sr.supportDistance === null ? "غير متوفر" : sr.supportDistance.toFixed(5)) + "\n" +
+    "أقرب مقاومة: " +
+    (sr.resistance === null ? "غير متوفر" : sr.resistance.toFixed(5)) + "\n" +
+    "المسافة عن المقاومة: " +
+    (sr.resistanceDistance === null ? "غير متوفر" : sr.resistanceDistance.toFixed(5)) + "\n\n" +
+
     "النتيجة: " + signalText + "\n" +
     "السبب: " + result.reason + "\n\n" +
     "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فاصل البيانات: دقيقة واحدة\n\n" +
-    "ملاحظة: Stochastic وBollinger للعرض والمراقبة فقط حالياً.\n" +
+    "ملاحظة: Stochastic وBollinger والدعم والمقاومة للعرض فقط حالياً.\n" +
     "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
   );
 }
 
+// تنفيذ التحليل
 async function runAnalysis(chatId, marketKey) {
   const { candles, prices } = await getCandles(marketKey);
   const result = analyzeMarket(candles, prices);
@@ -402,6 +492,7 @@ async function runAnalysis(chatId, marketKey) {
   return result;
 }
 
+// أمر البداية
 bot.onText(/\/start/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
@@ -415,6 +506,7 @@ bot.onText(/\/start/, (msg) => {
   );
 });
 
+// حالة البوت
 bot.onText(/\/status/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
@@ -424,10 +516,12 @@ bot.onText(/\/status/, (msg) => {
     "فلتر ADX: " + MIN_ADX + "\n" +
     "Stochastic: مفعل للعرض\n" +
     "Bollinger Bands: مفعل للعرض\n" +
+    "الدعم والمقاومة: مفعل للعرض\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
 
+// اختيار الأسواق
 bot.onText(/\/markets/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
@@ -452,6 +546,7 @@ bot.onText(/\/markets/, (msg) => {
   );
 });
 
+// استقبال اختيار السوق
 bot.on("callback_query", async (query) => {
   const data = query.data || "";
 
@@ -488,6 +583,7 @@ bot.on("callback_query", async (query) => {
   );
 });
 
+// أمر التحليل
 bot.onText(/\/analyze/, async (msg) => {
   try {
     await bot.sendMessage(
@@ -507,6 +603,7 @@ bot.onText(/\/analyze/, async (msg) => {
   }
 });
 
+// بدء المراقبة
 bot.onText(/\/startmonitor/, async (msg) => {
   if (monitorInterval) {
     return bot.sendMessage(
@@ -529,6 +626,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     "\nفلتر ADX: " + MIN_ADX +
     "\nStochastic: مفعل للعرض" +
     "\nBollinger Bands: مفعل للعرض" +
+    "\nالدعم والمقاومة: مفعل للعرض" +
     "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
@@ -542,6 +640,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
 
       const { candles, prices } = await getCandles(marketKey);
       const result = analyzeMarket(candles, prices);
+      const sr = result.supportResistance;
 
       if (result.signal) {
         const signalKey =
@@ -570,6 +669,10 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\nBollinger Middle: " + result.bollinger.middle.toFixed(5) +
             "\nBollinger Lower: " + result.bollinger.lower.toFixed(5) +
             "\nموقع السعر: " + result.bollinger.position +
+            "\nأقرب دعم: " +
+            (sr.support === null ? "غير متوفر" : sr.support.toFixed(5)) +
+            "\nأقرب مقاومة: " +
+            (sr.resistance === null ? "غير متوفر" : sr.resistance.toFixed(5)) +
             "\nEMA 9: " + result.ema9.toFixed(5) +
             "\nEMA 21: " + result.ema21.toFixed(5) +
             "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
@@ -615,6 +718,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
   await checkMarket();
 });
 
+// إيقاف المراقبة
 bot.onText(/\/stopmonitor/, (msg) => {
   if (monitorInterval) {
     clearInterval(monitorInterval);
@@ -632,10 +736,12 @@ bot.onText(/\/stopmonitor/, (msg) => {
   }
 });
 
+// أخطاء تيليجرام
 bot.on("polling_error", (error) => {
   console.error("Telegram polling error:", error.message);
 });
 
+// خادم Render
 const server = http.createServer((req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/plain"
