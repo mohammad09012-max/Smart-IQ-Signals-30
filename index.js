@@ -30,17 +30,14 @@ let monitorChecks = 0;
 let lastSignalKey = null;
 let isChecking = false;
 
-const MAX_MONITOR_CHECKS = 20;
 const MONITOR_INTERVAL = 60000;
 const TRADE_DURATION = "دقيقة واحدة";
 const MIN_ADX = 20;
 
-// إعدادات فلتر التقلبات
 const VOLATILITY_PERIOD = 14;
 const MAX_CANDLE_RATIO = 2;
 const MAX_ATR_RATIO = 1.5;
 
-// إعدادات فلتر الأخبار اليدوي
 const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID;
 const NEWS_BEFORE_MINUTES = 15;
 const NEWS_AFTER_MINUTES = 15;
@@ -49,7 +46,6 @@ const NEWS_TIME_ZONE = "Asia/Riyadh";
 let scheduledNews = [];
 let nextNewsId = 1;
 
-// التحقق من صلاحية المدير
 function isAdmin(msg) {
   return Boolean(
     ADMIN_CHAT_ID &&
@@ -65,14 +61,11 @@ function adminDenied(chatId) {
   );
 }
 
-// تحويل وقت السعودية إلى توقيت UTC
 function parseSaudiDateTime(dateText, timeText) {
   const dateMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateText);
   const timeMatch = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(timeText);
 
-  if (!dateMatch || !timeMatch) {
-    return null;
-  }
+  if (!dateMatch || !timeMatch) return null;
 
   const year = Number(dateMatch[1]);
   const month = Number(dateMatch[2]);
@@ -90,7 +83,6 @@ function parseSaudiDateTime(dateText, timeText) {
     return null;
   }
 
-  // توقيت السعودية UTC+3
   return Date.UTC(year, month - 1, day, hour - 3, minute);
 }
 
@@ -106,7 +98,6 @@ function formatSaudiTime(timestamp) {
   }).format(new Date(timestamp));
 }
 
-// فحص وجود خبر مؤثر على السوق
 function getNewsFilter(marketKey) {
   const now = Date.now();
 
@@ -121,27 +112,15 @@ function getNewsFilter(marketKey) {
     const blockEnd =
       news.timestamp + NEWS_AFTER_MINUTES * 60000;
 
-    return (
-      affectsMarket &&
-      now >= blockStart &&
-      now <= blockEnd
-    );
+    return affectsMarket && now >= blockStart && now <= blockEnd;
   });
 
-  if (!activeNews.length) {
-    return {
-      blocked: false,
-      news: []
-    };
-  }
-
   return {
-    blocked: true,
+    blocked: activeNews.length > 0,
     news: activeNews
   };
 }
 
-// جلب بيانات السوق
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
@@ -179,7 +158,6 @@ async function getCandles(marketKey) {
   return { candles, prices };
 }
 
-// EMA
 function calculateEMA(prices, period) {
   const multiplier = 2 / (period + 1);
 
@@ -194,7 +172,6 @@ function calculateEMA(prices, period) {
   return ema;
 }
 
-// RSI
 function calculateRSI(prices, period = 14) {
   let gains = 0;
   let losses = 0;
@@ -225,7 +202,6 @@ function calculateRSI(prices, period = 14) {
   return 100 - (100 / (1 + rs));
 }
 
-// ADX 14
 function calculateADX(candles, period = 14) {
   if (candles.length < period * 2 + 2) {
     throw new Error("عدد الشموع غير كافٍ لحساب ADX.");
@@ -298,7 +274,6 @@ function calculateADX(candles, period = 14) {
   return adx;
 }
 
-// فلتر التقلبات ATR 14
 function calculateVolatilityFilter(candles, period = VOLATILITY_PERIOD) {
   if (candles.length < period * 2 + 2) {
     throw new Error("بيانات فلتر التقلبات غير كافية.");
@@ -322,10 +297,7 @@ function calculateVolatilityFilter(candles, period = VOLATILITY_PERIOD) {
 
   const latestTR = trueRanges[trueRanges.length - 1];
 
-  const previousRanges = trueRanges.slice(
-    -(period + 1),
-    -1
-  );
+  const previousRanges = trueRanges.slice(-(period + 1), -1);
 
   const averagePreviousTR =
     previousRanges.reduce((a, b) => a + b, 0) / period;
@@ -380,7 +352,6 @@ function calculateVolatilityFilter(candles, period = VOLATILITY_PERIOD) {
   };
 }
 
-// Stochastic 14,3,3
 function calculateStochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
   const rawK = [];
 
@@ -443,7 +414,6 @@ function getStochasticStatus(k, d) {
   return "زخم محايد";
 }
 
-// Bollinger Bands 20,2
 function calculateBollingerBands(prices, period = 20, multiplier = 2) {
   if (prices.length < period) {
     throw new Error("بيانات Bollinger Bands غير كافية.");
@@ -480,7 +450,6 @@ function calculateBollingerBands(prices, period = 20, multiplier = 2) {
   return { upper, middle, lower, width, position };
 }
 
-// الدعم والمقاومة
 function calculateSupportResistance(candles, currentPrice) {
   const supports = [];
   const resistances = [];
@@ -521,7 +490,6 @@ function calculateSupportResistance(candles, currentPrice) {
   };
 }
 
-// التحليل الكامل
 function analyzeMarket(candles, prices, marketKey) {
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
@@ -530,11 +498,9 @@ function analyzeMarket(candles, prices, marketKey) {
   const stochastic = calculateStochastic(candles, 14, 3, 3);
   const bollinger = calculateBollingerBands(prices, 20, 2);
   const volatility = calculateVolatilityFilter(candles);
-
   const newsFilter = getNewsFilter(marketKey);
 
   const price = prices[prices.length - 1];
-
   const supportResistance = calculateSupportResistance(candles, price);
 
   const lastCandle = candles[candles.length - 1];
@@ -587,7 +553,6 @@ function analyzeMarket(candles, prices, marketKey) {
   };
 }
 
-// تنسيق رسالة التحليل
 function formatAnalysis(marketKey, result) {
   const market = markets[marketKey];
 
@@ -667,7 +632,6 @@ function formatAnalysis(marketKey, result) {
   );
 }
 
-// تنفيذ التحليل
 async function runAnalysis(chatId, marketKey) {
   const { candles, prices } = await getCandles(marketKey);
   const result = analyzeMarket(candles, prices, marketKey);
@@ -677,7 +641,6 @@ async function runAnalysis(chatId, marketKey) {
   return result;
 }
 
-// /start
 bot.onText(/^\/start(?:@\w+)?$/, msg => {
   bot.sendMessage(
     msg.chat.id,
@@ -696,7 +659,6 @@ bot.onText(/^\/start(?:@\w+)?$/, msg => {
   );
 });
 
-// معرفة رقم المستخدم
 bot.onText(/^\/myid(?:@\w+)?$/, msg => {
   bot.sendMessage(
     msg.chat.id,
@@ -704,7 +666,6 @@ bot.onText(/^\/myid(?:@\w+)?$/, msg => {
   );
 });
 
-// حالة البوت
 bot.onText(/^\/status(?:@\w+)?$/, msg => {
   bot.sendMessage(
     msg.chat.id,
@@ -724,7 +685,6 @@ bot.onText(/^\/status(?:@\w+)?$/, msg => {
   );
 });
 
-// حالة فلتر الأخبار
 bot.onText(/^\/newsstatus(?:@\w+)?$/, msg => {
   const filter = getNewsFilter(selectedMarket);
 
@@ -745,7 +705,6 @@ bot.onText(/^\/newsstatus(?:@\w+)?$/, msg => {
   }
 });
 
-// إضافة خبر
 bot.onText(/^\/newsadd(?:@\w+)?(?:\s+([\s\S]+))?$/, (msg, match) => {
   if (!isAdmin(msg)) return adminDenied(msg.chat.id);
 
@@ -770,10 +729,7 @@ bot.onText(/^\/newsadd(?:@\w+)?(?:\s+([\s\S]+))?$/, (msg, match) => {
   const marketKey = parts[2].toUpperCase();
   const description = parts.slice(3).join(" ");
 
-  if (
-    marketKey !== "ALL" &&
-    !markets[marketKey]
-  ) {
+  if (marketKey !== "ALL" && !markets[marketKey]) {
     return bot.sendMessage(
       msg.chat.id,
       "❌ السوق غير صحيح. استخدم GOLD أو EURUSD أو GBPUSD أو USDJPY أو SOL أو ALL."
@@ -824,7 +780,6 @@ bot.onText(/^\/newsadd(?:@\w+)?(?:\s+([\s\S]+))?$/, (msg, match) => {
   );
 });
 
-// عرض الأخبار
 bot.onText(/^\/newslist(?:@\w+)?$/, msg => {
   if (!isAdmin(msg)) return adminDenied(msg.chat.id);
 
@@ -868,7 +823,6 @@ bot.onText(/^\/newslist(?:@\w+)?$/, msg => {
   );
 });
 
-// حذف خبر
 bot.onText(/^\/newsremove(?:@\w+)?(?:\s+(\d+))?$/, (msg, match) => {
   if (!isAdmin(msg)) return adminDenied(msg.chat.id);
 
@@ -898,7 +852,6 @@ bot.onText(/^\/newsremove(?:@\w+)?(?:\s+(\d+))?$/, (msg, match) => {
   );
 });
 
-// اختيار الأسواق
 bot.onText(/^\/markets(?:@\w+)?$/, msg => {
   bot.sendMessage(
     msg.chat.id,
@@ -923,7 +876,6 @@ bot.onText(/^\/markets(?:@\w+)?$/, msg => {
   );
 });
 
-// استقبال اختيار السوق
 bot.on("callback_query", async query => {
   const data = query.data || "";
 
@@ -961,7 +913,6 @@ bot.on("callback_query", async query => {
   );
 });
 
-// التحليل
 bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
   try {
     await bot.sendMessage(
@@ -981,7 +932,7 @@ bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
   }
 });
 
-// بدء المراقبة
+// بدء المراقبة المستمرة
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   if (monitorInterval) {
     return bot.sendMessage(
@@ -1004,7 +955,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     "\nفلتر ADX: " + MIN_ADX +
     "\nفلتر التقلبات: ATR 14 مفعل" +
     "\nفلتر الأخبار: مفعل" +
-    "\nستتوقف تلقائياً بعد 20 فحصاً."
+    "\nستستمر المراقبة حتى ترسل /stopmonitor."
   );
 
   async function checkMarket() {
@@ -1016,6 +967,10 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
       monitorChecks++;
 
       const { candles, prices } = await getCandles(marketKey);
+
+      // التأكد من أن المراقبة لم تتوقف أثناء جلب البيانات
+      if (!monitorInterval) return;
+
       const result = analyzeMarket(candles, prices, marketKey);
       const sr = result.supportResistance;
       const vf = result.volatility;
@@ -1026,7 +981,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
           result.candleTime + "_" +
           result.signal;
 
-        if (signalKey !== lastSignalKey) {
+        if (signalKey !== lastSignalKey && monitorInterval) {
           lastSignalKey = signalKey;
 
           await bot.sendMessage(
@@ -1065,27 +1020,14 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
         );
       }
 
-      if (monitorChecks >= MAX_MONITOR_CHECKS) {
-        clearInterval(monitorInterval);
-        monitorInterval = null;
-
-        await bot.sendMessage(
-          chatId,
-          "⏹️ انتهت جلسة المراقبة التجريبية بعد 20 فحصاً."
-        );
-      }
-
     } catch (error) {
       console.error("Monitor error:", error.message);
 
-      await bot.sendMessage(
-        chatId,
-        "تعذر جلب بيانات السوق: " + error.message
-      );
-
-      if (monitorChecks >= MAX_MONITOR_CHECKS) {
-        clearInterval(monitorInterval);
-        monitorInterval = null;
+      if (monitorInterval) {
+        await bot.sendMessage(
+          chatId,
+          "تعذر جلب بيانات السوق: " + error.message
+        );
       }
 
     } finally {
@@ -1093,6 +1035,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     }
   }
 
+  // الفحص الأول فوراً، ثم فحص كل 60 ثانية
   monitorInterval = setInterval(checkMarket, MONITOR_INTERVAL);
   await checkMarket();
 });
@@ -1103,18 +1046,22 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, msg => {
     clearInterval(monitorInterval);
     monitorInterval = null;
 
-    bot.sendMessage(msg.chat.id, "⏹️ تم إيقاف المراقبة.");
+    bot.sendMessage(
+      msg.chat.id,
+      "⏹️ تم إيقاف المراقبة. لن يتم إجراء فحوصات جديدة."
+    );
   } else {
-    bot.sendMessage(msg.chat.id, "المراقبة متوقفة بالفعل.");
+    bot.sendMessage(
+      msg.chat.id,
+      "المراقبة متوقفة بالفعل."
+    );
   }
 });
 
-// أخطاء تيليجرام
 bot.on("polling_error", error => {
   console.error("Telegram polling error:", error.message);
 });
 
-// خادم Render
 const server = http.createServer((req, res) => {
   res.writeHead(200, {
     "Content-Type": "text/plain"
