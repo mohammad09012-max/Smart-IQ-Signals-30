@@ -169,6 +169,98 @@ bot.onText(/\/analyze/, async (msg) => {
   }
 });
 
+
+let monitorInterval = null;
+let lastSignal = null;
+let lastCheckTime = 0;
+
+bot.onText(/\/startmonitor/, async (msg) => {
+  if (monitorInterval) {
+    return bot.sendMessage(msg.chat.id, "المراقبة تعمل بالفعل.");
+  }
+
+  bot.sendMessage(
+    msg.chat.id,
+    "🟢 بدأت مراقبة الذهب XAU/USD.\nسيتم الفحص كل 30 ثانية."
+  );
+
+  const chatId = msg.chat.id;
+
+  async function checkGold() {
+    try {
+      if (Date.now() - lastCheckTime < 29000) return;
+
+      lastCheckTime = Date.now();
+
+      const response = await axios.get(
+        "https://api.twelvedata.com/time_series",
+        {
+          params: {
+            symbol: "XAU/USD",
+            interval: "1min",
+            outputsize: 60,
+            apikey: process.env.TWELVE_DATA_API_KEY
+          },
+          timeout: 20000
+        }
+      );
+
+      if (!response.data.values || response.data.values.length < 40) {
+        return;
+      }
+
+      const candles = response.data.values.slice().reverse().slice(0, -1);
+      const prices = candles.map(c => Number(c.close));
+
+      const ema9 = calculateEMA(prices, 9);
+      const ema21 = calculateEMA(prices, 21);
+      const rsi = calculateRSI(prices, 14);
+
+      let signal = null;
+
+      if (ema9 > ema21 && rsi >= 50 && rsi <= 68) {
+        signal = "CALL";
+      } else if (ema9 < ema21 && rsi >= 32 && rsi < 50) {
+        signal = "PUT";
+      }
+
+      if (!signal || signal === lastSignal) return;
+
+      lastSignal = signal;
+
+      const duration = rsi >= 45 && rsi <= 55 ? 45 : 30;
+
+      await bot.sendMessage(
+        chatId,
+        "📊 Smart IQ Signals 30\n" +
+        "🟡 GOLD XAU/USD\n\n" +
+        "الإشارة: " + signal + "\n" +
+        "المدة المقترحة: " + duration + " ثانية\n" +
+        "EMA 9: " + ema9.toFixed(3) + "\n" +
+        "EMA 21: " + ema21.toFixed(3) + "\n" +
+        "RSI: " + rsi.toFixed(2) + "\n\n" +
+        "⚠️ إشارة تجريبية وليست ضماناً للربح."
+      );
+
+    } catch (error) {
+      console.error("Monitor error:", error.message);
+    }
+  }
+
+  await checkGold();
+  monitorInterval = setInterval(checkGold, 30000);
+});
+
+bot.onText(/\/stopmonitor/, (msg) => {
+  if (monitorInterval) {
+    clearInterval(monitorInterval);
+    monitorInterval = null;
+    lastSignal = null;
+    return bot.sendMessage(msg.chat.id, "⏹️ تم إيقاف مراقبة الذهب.");
+  }
+
+  bot.sendMessage(msg.chat.id, "المراقبة متوقفة بالفعل.");
+});
 const server = http.createServer((req, res) => {
   res.writeHead(200, { "Content-Type": "text/plain" });
   res.end("Smart IQ Signals 30 is running");
