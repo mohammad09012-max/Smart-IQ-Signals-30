@@ -27,7 +27,6 @@ const markets = {
 let selectedMarket = "GOLD";
 let monitorInterval = null;
 let monitorChecks = 0;
-let lastSignalKey = null;
 let isChecking = false;
 
 const MONITOR_INTERVAL = 60000;
@@ -681,6 +680,7 @@ bot.onText(/^\/status(?:@\w+)?$/, msg => {
     "Stochastic: مفعل للعرض\n" +
     "Bollinger Bands: مفعل للعرض\n" +
     "الدعم والمقاومة: مفعل للعرض\n" +
+    "التقارير الدورية: كل دقيقة أثناء المراقبة\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
@@ -895,7 +895,6 @@ bot.on("callback_query", async query => {
   }
 
   selectedMarket = marketKey;
-  lastSignalKey = null;
   monitorChecks = 0;
 
   await bot.answerCallbackQuery(query.id, {
@@ -909,7 +908,7 @@ bot.on("callback_query", async query => {
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nفلتر التقلبات: ATR 14 مفعل" +
     "\nفلتر الأخبار: مفعل" +
-    "\n\nأرسل /analyze لبدء التحليل."
+    "\n\nأرسل /analyze لبدء التحليل أو /startmonitor لبدء التقارير الدورية."
   );
 });
 
@@ -932,7 +931,7 @@ bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
   }
 });
 
-// بدء المراقبة المستمرة
+// بدء المراقبة وإرسال تقرير كامل كل دقيقة
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   if (monitorInterval) {
     return bot.sendMessage(
@@ -945,17 +944,16 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   const marketKey = selectedMarket;
 
   monitorChecks = 0;
-  lastSignalKey = null;
 
   await bot.sendMessage(
     chatId,
     "🟢 بدأت مراقبة " + markets[marketKey].symbol +
-    "\nالفحص كل دقيقة." +
+    "\nسيتم إرسال تقرير تحليل كامل كل دقيقة." +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nفلتر ADX: " + MIN_ADX +
     "\nفلتر التقلبات: ATR 14 مفعل" +
     "\nفلتر الأخبار: مفعل" +
-    "\nستستمر المراقبة حتى ترسل /stopmonitor."
+    "\nستستمر التقارير حتى ترسل /stopmonitor."
   );
 
   async function checkMarket() {
@@ -968,57 +966,24 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 
       const { candles, prices } = await getCandles(marketKey);
 
-      // التأكد من أن المراقبة لم تتوقف أثناء جلب البيانات
+      // لا ترسل التقرير إذا أوقف المستخدم المراقبة أثناء جلب البيانات
       if (!monitorInterval) return;
 
       const result = analyzeMarket(candles, prices, marketKey);
-      const sr = result.supportResistance;
-      const vf = result.volatility;
 
-      if (result.signal) {
-        const signalKey =
-          marketKey + "_" +
-          result.candleTime + "_" +
-          result.signal;
+      // إرسال تقرير كامل في كل فحص، سواء ظهرت إشارة أم لا
+      await bot.sendMessage(
+        chatId,
+        "🔄 التقرير الدوري رقم " + monitorChecks +
+        "\n\n" + formatAnalysis(marketKey, result)
+      );
 
-        if (signalKey !== lastSignalKey && monitorInterval) {
-          lastSignalKey = signalKey;
-
-          await bot.sendMessage(
-            chatId,
-            "🚨 SMART IQ SIGNALS 30\n\n" +
-            "السوق: " + markets[marketKey].name + "\n" +
-            "الرمز: " + markets[marketKey].symbol + "\n\n" +
-            "الإشارة: " +
-            (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT") +
-            "\nالسعر: " + result.price +
-            "\nRSI: " + result.rsi.toFixed(2) +
-            "\nADX: " + result.adx.toFixed(2) +
-            "\nATR: " + vf.recentATR.toFixed(5) +
-            "\nحالة التقلبات: طبيعية" +
-            "\nEMA 9: " + result.ema9.toFixed(5) +
-            "\nEMA 21: " + result.ema21.toFixed(5) +
-            "\nأقرب دعم: " +
-            (sr.support === null ? "غير متوفر" : sr.support.toFixed(5)) +
-            "\nأقرب مقاومة: " +
-            (sr.resistance === null ? "غير متوفر" : sr.resistance.toFixed(5)) +
-            "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
-            "\nفاصل البيانات: دقيقة واحدة" +
-            "\n\n⚠️ إشارة تجريبية وليست ضماناً للربح."
-          );
-        }
-      } else if (result.newsFilter.blocked) {
-        console.log(
-          "Signal blocked by news filter:",
-          markets[marketKey].symbol
-        );
-      } else if (vf.blocked) {
-        console.log(
-          "Signal blocked by volatility filter:",
-          markets[marketKey].symbol,
-          vf.reason
-        );
-      }
+      console.log(
+        "Full report sent:",
+        markets[marketKey].symbol,
+        "Check:",
+        monitorChecks
+      );
 
     } catch (error) {
       console.error("Monitor error:", error.message);
@@ -1026,7 +991,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
       if (monitorInterval) {
         await bot.sendMessage(
           chatId,
-          "تعذر جلب بيانات السوق: " + error.message
+          "⚠️ تعذر إنشاء التقرير الدوري.\n" + error.message
         );
       }
 
@@ -1035,7 +1000,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     }
   }
 
-  // الفحص الأول فوراً، ثم فحص كل 60 ثانية
+  // يبدأ الفحص الأول فوراً ثم يتكرر كل 60 ثانية
   monitorInterval = setInterval(checkMarket, MONITOR_INTERVAL);
   await checkMarket();
 });
@@ -1048,7 +1013,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, msg => {
 
     bot.sendMessage(
       msg.chat.id,
-      "⏹️ تم إيقاف المراقبة. لن يتم إجراء فحوصات جديدة."
+      "⏹️ تم إيقاف التقارير الدورية والمراقبة."
     );
   } else {
     bot.sendMessage(
