@@ -2,8 +2,10 @@
 require("dotenv").config();
 
 const TelegramBot = require("node-telegram-bot-api");
+const http = require("http");
 
 const token = process.env.BOT_TOKEN;
+const PORT = process.env.PORT || 10000;
 
 if (!token) {
   console.error("BOT_TOKEN is missing");
@@ -15,33 +17,33 @@ const bot = new TelegramBot(token, { polling: true });
 bot.onText(/\/start/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    "مرحباً بك في Smart IQ Signals 30 🚀\n\n" +
-    "نظام مراقبة وتحليل الأسواق.\n" +
-    "الأسواق: Forex - Crypto - Commodities - Indices\n\n" +
-    "الأوامر:\n" +
-    "/status - حالة النظام\n" +
-    "/markets - الأسواق المتاحة"
+    "مرحباً بك في Smart IQ Signals 30 🚀\n" +
+    "البوت يعمل الآن.\n" +
+    "استخدم /status لفحص النظام."
   );
 });
 
 bot.onText(/\/status/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    "🟢 البوت يعمل بنجاح.\nمحرك التحليل قيد الإعداد."
+    "🟢 Smart IQ Signals 30 يعمل بنجاح."
   );
 });
 
 bot.onText(/\/markets/, (msg) => {
   bot.sendMessage(
     msg.chat.id,
-    "📊 الأسواق المستهدفة:\n" +
-    "Forex\nCrypto\nGold & Oil\nGlobal Indices\n\n" +
-    "سيتم تفعيل مصادر البيانات والتحليل في المرحلة التالية."
+    "الأسواق المستهدفة:\nForex\nCrypto\nGold & Oil\nIndices"
   );
 });
 
-bot.on("polling_error", (error) => {
-  console.log("Telegram error:", error.message);
+const server = http.createServer((req, res) => {
+  res.writeHead(200, { "Content-Type": "text/plain" });
+  res.end("Smart IQ Signals 30 is running");
 });
 
-console.log("Smart IQ Signals 30 started");
+server.listen(PORT, "0.0.0.0", () => {
+  console.log("HTTP server running on port " + PORT);
+  console.log("Smart IQ Signals 30 started");
+});
+
