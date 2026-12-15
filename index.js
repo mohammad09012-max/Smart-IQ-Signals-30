@@ -33,6 +33,7 @@ let isChecking = false;
 const MAX_MONITOR_CHECKS = 20;
 const MONITOR_INTERVAL = 60000;
 const TRADE_DURATION = "دقيقة واحدة";
+const MIN_ADX = 20;
 
 function getMarketKeyboard() {
   return {
@@ -70,10 +71,7 @@ async function getCandles(marketKey) {
     }
   );
 
-  if (
-    !response.data.values ||
-    response.data.values.length < 40
-  ) {
+  if (!response.data.values || response.data.values.length < 40) {
     throw new Error(
       response.data.message ||
       "البيانات غير كافية أو السوق غير مدعوم."
@@ -135,14 +133,87 @@ function calculateRSI(prices, period = 14) {
   if (avgLoss === 0) return 100;
 
   const rs = avgGain / avgLoss;
-
   return 100 - (100 / (1 + rs));
+}
+
+// حساب مؤشر ADX بفترة 14
+function calculateADX(candles, period = 14) {
+  if (candles.length < period * 2 + 2) {
+    throw new Error("عدد الشموع غير كافٍ لحساب ADX.");
+  }
+
+  const tr = [];
+  const plusDM = [];
+  const minusDM = [];
+
+  for (let i = 1; i < candles.length; i++) {
+    const high = Number(candles[i].high);
+    const low = Number(candles[i].low);
+    const previousHigh = Number(candles[i - 1].high);
+    const previousLow = Number(candles[i - 1].low);
+    const previousClose = Number(candles[i - 1].close);
+
+    const upMove = high - previousHigh;
+    const downMove = previousLow - low;
+
+    tr.push(Math.max(
+      high - low,
+      Math.abs(high - previousClose),
+      Math.abs(low - previousClose)
+    ));
+
+    plusDM.push(
+      upMove > downMove && upMove > 0 ? upMove : 0
+    );
+
+    minusDM.push(
+      downMove > upMove && downMove > 0 ? downMove : 0
+    );
+  }
+
+  let smoothTR = tr.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothPlus = plusDM.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothMinus = minusDM.slice(0, period).reduce((a, b) => a + b, 0);
+
+  const dxValues = [];
+
+  for (let i = period; i < tr.length; i++) {
+    smoothTR = smoothTR - smoothTR / period + tr[i];
+    smoothPlus = smoothPlus - smoothPlus / period + plusDM[i];
+    smoothMinus = smoothMinus - smoothMinus / period + minusDM[i];
+
+    const plusDI = smoothTR === 0 ? 0 : 100 * smoothPlus / smoothTR;
+    const minusDI = smoothTR === 0 ? 0 : 100 * smoothMinus / smoothTR;
+
+    const denominator = plusDI + minusDI;
+
+    const dx = denominator === 0
+      ? 0
+      : 100 * Math.abs(plusDI - minusDI) / denominator;
+
+    dxValues.push(dx);
+  }
+
+  if (dxValues.length < period) {
+    throw new Error("بيانات ADX غير كافية.");
+  }
+
+  let adx = dxValues
+    .slice(0, period)
+    .reduce((a, b) => a + b, 0) / period;
+
+  for (let i = period; i < dxValues.length; i++) {
+    adx = ((adx * (period - 1)) + dxValues[i]) / period;
+  }
+
+  return adx;
 }
 
 function analyzeMarket(candles, prices) {
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
   const rsi = calculateRSI(prices, 14);
+  const adx = calculateADX(candles, 14);
 
   const lastCandle = candles[candles.length - 1];
 
@@ -152,14 +223,16 @@ function analyzeMarket(candles, prices) {
   let signal = null;
   let reason = "شروط الدخول غير مكتملة.";
 
-  if (
+  if (adx < MIN_ADX) {
+    reason = "قوة الاتجاه ضعيفة حسب مؤشر ADX.";
+  } else if (
     ema9 > ema21 &&
     rsi >= 50 &&
     rsi <= 68 &&
     candleClose > candleOpen
   ) {
     signal = "CALL";
-    reason = "اتجاه صاعد مع تأكيد RSI وشمعة صاعدة.";
+    reason = "اتجاه صاعد مع تأكيد RSI وADX وشمعة صاعدة.";
   } else if (
     ema9 < ema21 &&
     rsi >= 32 &&
@@ -167,7 +240,7 @@ function analyzeMarket(candles, prices) {
     candleClose < candleOpen
   ) {
     signal = "PUT";
-    reason = "اتجاه هابط مع تأكيد RSI وشمعة هابطة.";
+    reason = "اتجاه هابط مع تأكيد RSI وADX وشمعة هابطة.";
   }
 
   return {
@@ -176,6 +249,7 @@ function analyzeMarket(candles, prices) {
     ema9,
     ema21,
     rsi,
+    adx,
     price: prices[prices.length - 1],
     candleTime: lastCandle.datetime
   };
@@ -195,7 +269,8 @@ function formatAnalysis(marketKey, result) {
     "السعر: " + result.price + "\n" +
     "EMA 9: " + result.ema9.toFixed(5) + "\n" +
     "EMA 21: " + result.ema21.toFixed(5) + "\n" +
-    "RSI 14: " + result.rsi.toFixed(2) + "\n\n" +
+    "RSI 14: " + result.rsi.toFixed(2) + "\n" +
+    "ADX 14: " + result.adx.toFixed(2) + "\n\n" +
     "النتيجة: " + signalText + "\n" +
     "السبب: " + result.reason + "\n\n" +
     "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
@@ -235,6 +310,7 @@ bot.onText(/\/status/, (msg) => {
     "🟢 البوت يعمل بنجاح.\n" +
     "السوق الحالي: " + markets[selectedMarket].symbol + "\n" +
     "مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
+    "فلتر ADX: " + MIN_ADX + "\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
@@ -279,6 +355,7 @@ bot.on("callback_query", async (query) => {
     markets[marketKey].name +
     "\nالرمز: " + markets[marketKey].symbol +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
+    "\nفلتر ADX: " + MIN_ADX +
     "\n\nأرسل /analyze لبدء التحليل."
   );
 });
@@ -321,6 +398,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     "🟢 بدأت مراقبة " + markets[marketKey].symbol +
     "\nالفحص كل دقيقة." +
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
+    "\nفلتر ADX: " + MIN_ADX +
     "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
@@ -353,6 +431,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
             (result.signal === "CALL" ? "🟢 CALL" : "🔴 PUT") +
             "\nالسعر: " + result.price +
             "\nRSI: " + result.rsi.toFixed(2) +
+            "\nADX: " + result.adx.toFixed(2) +
             "\nEMA 9: " + result.ema9.toFixed(5) +
             "\nEMA 21: " + result.ema21.toFixed(5) +
             "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
@@ -431,6 +510,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
+
 
 
 
