@@ -9,13 +9,8 @@ const token = process.env.BOT_TOKEN;
 const PORT = process.env.PORT || 10000;
 const API_URL = "https://api.twelvedata.com";
 
-if (!token) {
-  console.error("BOT_TOKEN is missing");
-  process.exit(1);
-}
-
-if (!process.env.TWELVE_DATA_API_KEY) {
-  console.error("TWELVE_DATA_API_KEY is missing");
+if (!token || !process.env.TWELVE_DATA_API_KEY) {
+  console.error("Missing BOT_TOKEN or TWELVE_DATA_API_KEY");
   process.exit(1);
 }
 
@@ -26,7 +21,7 @@ const markets = {
   EURUSD: { name: "اليورو/الدولار", symbol: "EUR/USD" },
   GBPUSD: { name: "الجنيه/الدولار", symbol: "GBP/USD" },
   USDJPY: { name: "الدولار/الين", symbol: "USD/JPY" },
-  SEI: { name: "عملة SEI", symbol: "SEI/USDT" }
+  SOL: { name: "سولانا", symbol: "SOL/USD" }
 };
 
 let selectedMarket = "GOLD";
@@ -51,7 +46,7 @@ function getMarketKeyboard() {
           { text: "💴 USD/JPY", callback_data: "market_USDJPY" }
         ],
         [
-          { text: "🔵 SEI/USDT", callback_data: "market_SEI" }
+          { text: "🔵 SOL/USD", callback_data: "market_SOL" }
         ]
       ]
     }
@@ -74,10 +69,13 @@ async function getCandles(marketKey) {
     }
   );
 
-  if (!response.data.values || response.data.values.length < 40) {
+  if (
+    !response.data.values ||
+    response.data.values.length < 40
+  ) {
     throw new Error(
       response.data.message ||
-      "البيانات غير كافية أو الرمز غير مدعوم."
+      "البيانات غير كافية أو السوق غير مدعوم."
     );
   }
 
@@ -291,6 +289,8 @@ bot.onText(/\/analyze/, async (msg) => {
     await runAnalysis(msg.chat.id, selectedMarket);
 
   } catch (error) {
+    console.error("Analysis error:", error.message);
+
     await bot.sendMessage(
       msg.chat.id,
       "تعذر التحليل.\n" + error.message
@@ -316,13 +316,11 @@ bot.onText(/\/startmonitor/, async (msg) => {
     chatId,
     "🟢 بدأت مراقبة " + markets[marketKey].symbol +
     "\nالفحص كل دقيقة." +
-    "\nستتوقف المراقبة تلقائياً بعد 20 فحصاً."
+    "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
   async function checkMarket() {
-    if (isChecking || !monitorInterval && monitorChecks > 0) {
-      return;
-    }
+    if (isChecking || !monitorInterval) return;
 
     isChecking = true;
 
@@ -427,6 +425,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
+
 
 
 
