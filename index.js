@@ -116,7 +116,6 @@ function calculateRSI(prices, period = 14) {
   return 100 - (100 / (1 + rs));
 }
 
-// ADX 14
 function calculateADX(candles, period = 14) {
   if (candles.length < period * 2 + 2) {
     throw new Error("عدد الشموع غير كافٍ لحساب ADX.");
@@ -253,15 +252,53 @@ function getStochasticStatus(k, d) {
     return "منطقة تشبع بيعي";
   }
 
-  if (k > d) {
-    return "الزخم يميل للصعود";
-  }
-
-  if (k < d) {
-    return "الزخم يميل للهبوط";
-  }
+  if (k > d) return "الزخم يميل للصعود";
+  if (k < d) return "الزخم يميل للهبوط";
 
   return "زخم محايد";
+}
+
+// Bollinger Bands 20,2
+function calculateBollingerBands(prices, period = 20, multiplier = 2) {
+  if (prices.length < period) {
+    throw new Error("بيانات Bollinger Bands غير كافية.");
+  }
+
+  const recentPrices = prices.slice(-period);
+
+  const middle = recentPrices.reduce((a, b) => a + b, 0) / period;
+
+  const variance = recentPrices.reduce(
+    (sum, price) => sum + Math.pow(price - middle, 2),
+    0
+  ) / period;
+
+  const standardDeviation = Math.sqrt(variance);
+
+  const upper = middle + multiplier * standardDeviation;
+  const lower = middle - multiplier * standardDeviation;
+
+  const price = prices[prices.length - 1];
+
+  let position = "داخل النطاق";
+
+  if (price >= upper) {
+    position = "عند أو فوق الحد العلوي";
+  } else if (price <= lower) {
+    position = "عند أو تحت الحد السفلي";
+  }
+
+  const width = middle === 0
+    ? 0
+    : ((upper - lower) / middle) * 100;
+
+  return {
+    upper,
+    middle,
+    lower,
+    width,
+    position
+  };
 }
 
 function analyzeMarket(candles, prices) {
@@ -270,6 +307,7 @@ function analyzeMarket(candles, prices) {
   const rsi = calculateRSI(prices, 14);
   const adx = calculateADX(candles, 14);
   const stochastic = calculateStochastic(candles, 14, 3, 3);
+  const bollinger = calculateBollingerBands(prices, 20, 2);
 
   const lastCandle = candles[candles.length - 1];
 
@@ -307,6 +345,7 @@ function analyzeMarket(candles, prices) {
     rsi,
     adx,
     stochastic,
+    bollinger,
     price: prices[prices.length - 1],
     candleTime: lastCandle.datetime
   };
@@ -336,11 +375,17 @@ function formatAnalysis(marketKey, result) {
     "Stochastic %K: " + result.stochastic.k.toFixed(2) + "\n" +
     "Stochastic %D: " + result.stochastic.d.toFixed(2) + "\n" +
     "حالة الزخم: " + stochasticStatus + "\n\n" +
+    "Bollinger Bands (20,2)\n" +
+    "الحد العلوي: " + result.bollinger.upper.toFixed(5) + "\n" +
+    "الخط الأوسط: " + result.bollinger.middle.toFixed(5) + "\n" +
+    "الحد السفلي: " + result.bollinger.lower.toFixed(5) + "\n" +
+    "موقع السعر: " + result.bollinger.position + "\n" +
+    "عرض النطاق: " + result.bollinger.width.toFixed(3) + "%\n\n" +
     "النتيجة: " + signalText + "\n" +
     "السبب: " + result.reason + "\n\n" +
     "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فاصل البيانات: دقيقة واحدة\n\n" +
-    "ملاحظة: Stochastic للعرض والمراقبة فقط حالياً.\n" +
+    "ملاحظة: Stochastic وBollinger للعرض والمراقبة فقط حالياً.\n" +
     "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
   );
 }
@@ -378,6 +423,7 @@ bot.onText(/\/status/, (msg) => {
     "مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "فلتر ADX: " + MIN_ADX + "\n" +
     "Stochastic: مفعل للعرض\n" +
+    "Bollinger Bands: مفعل للعرض\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
@@ -482,6 +528,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nفلتر ADX: " + MIN_ADX +
     "\nStochastic: مفعل للعرض" +
+    "\nBollinger Bands: مفعل للعرض" +
     "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
@@ -519,6 +566,10 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\nStochastic %D: " + result.stochastic.d.toFixed(2) +
             "\nحالة الزخم: " +
             getStochasticStatus(result.stochastic.k, result.stochastic.d) +
+            "\nBollinger Upper: " + result.bollinger.upper.toFixed(5) +
+            "\nBollinger Middle: " + result.bollinger.middle.toFixed(5) +
+            "\nBollinger Lower: " + result.bollinger.lower.toFixed(5) +
+            "\nموقع السعر: " + result.bollinger.position +
             "\nEMA 9: " + result.ema9.toFixed(5) +
             "\nEMA 21: " + result.ema21.toFixed(5) +
             "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
