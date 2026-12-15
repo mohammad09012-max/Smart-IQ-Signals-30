@@ -1,5 +1,38 @@
 
-require("dotenv").config();
+require("dotenv").config();const axios = require("axios");
+
+bot.onText(/\/gold/, async (msg) => {
+  try {
+    const response = await axios.get(
+      "https://api.twelvedata.com/price",
+      {
+        params: {
+          symbol: "XAU/USD",
+          apikey: process.env.TWELVE_DATA_API_KEY
+        }
+      }
+    );
+
+    if (response.data.price) {
+      bot.sendMessage(
+        msg.chat.id,
+        "🟡 GOLD XAU/USD\nالسعر الحالي: " +
+        response.data.price
+      );
+    } else {
+      bot.sendMessage(
+        msg.chat.id,
+        "تعذر جلب سعر الذهب: " +
+        JSON.stringify(response.data)
+      );
+    }
+  } catch (error) {
+    bot.sendMessage(
+      msg.chat.id,
+      "خطأ في الاتصال بمصدر البيانات."
+    );
+  }
+});
 
 const TelegramBot = require("node-telegram-bot-api");
 const http = require("http");
