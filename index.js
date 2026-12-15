@@ -32,6 +32,7 @@ let isChecking = false;
 
 const MAX_MONITOR_CHECKS = 20;
 const MONITOR_INTERVAL = 60000;
+const TRADE_DURATION = "دقيقة واحدة";
 
 function getMarketKeyboard() {
   return {
@@ -197,7 +198,8 @@ function formatAnalysis(marketKey, result) {
     "RSI 14: " + result.rsi.toFixed(2) + "\n\n" +
     "النتيجة: " + signalText + "\n" +
     "السبب: " + result.reason + "\n\n" +
-    "فاصل البيانات: دقيقة واحدة\n" +
+    "⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
+    "فاصل البيانات: دقيقة واحدة\n\n" +
     "⚠️ التحليل تجريبي ولا يضمن نتيجة الصفقة."
   );
 }
@@ -232,6 +234,7 @@ bot.onText(/\/status/, (msg) => {
     msg.chat.id,
     "🟢 البوت يعمل بنجاح.\n" +
     "السوق الحالي: " + markets[selectedMarket].symbol + "\n" +
+    "مدة الصفقة المقترحة: " + TRADE_DURATION + "\n" +
     "المراقبة: " + (monitorInterval ? "تعمل" : "متوقفة")
   );
 });
@@ -275,6 +278,7 @@ bot.on("callback_query", async (query) => {
     "✅ تم اختيار: " +
     markets[marketKey].name +
     "\nالرمز: " + markets[marketKey].symbol +
+    "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\n\nأرسل /analyze لبدء التحليل."
   );
 });
@@ -316,6 +320,7 @@ bot.onText(/\/startmonitor/, async (msg) => {
     chatId,
     "🟢 بدأت مراقبة " + markets[marketKey].symbol +
     "\nالفحص كل دقيقة." +
+    "\nمدة الصفقة المقترحة: " + TRADE_DURATION +
     "\nستتوقف تلقائياً بعد 20 فحصاً."
   );
 
@@ -350,8 +355,9 @@ bot.onText(/\/startmonitor/, async (msg) => {
             "\nRSI: " + result.rsi.toFixed(2) +
             "\nEMA 9: " + result.ema9.toFixed(5) +
             "\nEMA 21: " + result.ema21.toFixed(5) +
-            "\n\nفاصل البيانات: دقيقة واحدة" +
-            "\n⚠️ إشارة تجريبية وليست ضماناً للربح."
+            "\n\n⏱️ مدة الصفقة المقترحة: " + TRADE_DURATION +
+            "\nفاصل البيانات: دقيقة واحدة" +
+            "\n\n⚠️ إشارة تجريبية وليست ضماناً للربح."
           );
         }
       }
@@ -425,6 +431,7 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
+
 
 
 
