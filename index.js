@@ -20,12 +20,12 @@ bot.onText(/\/start/, (msg) => {
     msg.chat.id,
     "مرحباً بك في Smart IQ Signals 30 🚀\n" +
     "البوت يعمل الآن.\n" +
-    "استخدم /status لفحص النظام."
+    "الأوامر:\n/status\n/markets\n/gold\n/analyze"
   );
 });
 
 bot.onText(/\/status/, (msg) => {
-  bot.sendMessage(msg.chat.id, "🟢 Smart IQ Signals 30 يعمل بنجاح.");
+  bot.sendMessage(msg.chat.id, "🟢 النظام يعمل بنجاح.");
 });
 
 bot.onText(/\/markets/, (msg) => {
@@ -48,25 +48,123 @@ bot.onText(/\/gold/, async (msg) => {
       }
     );
 
-    if (response.data && response.data.price) {
-      await bot.sendMessage(
+    if (response.data.price) {
+      bot.sendMessage(
         msg.chat.id,
         "🟡 GOLD XAU/USD\nالسعر الحالي: " + response.data.price
       );
     } else {
-      await bot.sendMessage(
-        msg.chat.id,
-        "لم يصل سعر الذهب. رد مزود البيانات: " +
-        JSON.stringify(response.data).slice(0, 800)
-      );
+      bot.sendMessage(msg.chat.id, "تعذر جلب السعر: " + JSON.stringify(response.data));
     }
   } catch (error) {
+    bot.sendMessage(msg.chat.id, "تعذر الاتصال بمصدر بيانات الذهب.");
+  }
+});
+
+function calculateEMA(prices, period) {
+  const multiplier = 2 / (period + 1);
+  let ema = prices.slice(0, period).reduce((a, b) => a + b, 0) / period;
+
+  for (let i = period; i < prices.length; i++) {
+    ema = (prices[i] - ema) * multiplier + ema;
+  }
+
+  return ema;
+}
+
+function calculateRSI(prices, period = 14) {
+  let gains = 0;
+  let losses = 0;
+
+  for (let i = 1; i <= period; i++) {
+    const change = prices[i] - prices[i - 1];
+    if (change > 0) gains += change;
+    if (change < 0) losses -= change;
+  }
+
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+
+  for (let i = period + 1; i < prices.length; i++) {
+    const change = prices[i] - prices[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(change, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-change, 0)) / period;
+  }
+
+  if (avgLoss === 0) return 100;
+
+  const rs = avgGain / avgLoss;
+  return 100 - (100 / (1 + rs));
+}
+
+bot.onText(/\/analyze/, async (msg) => {
+  const chatId = msg.chat.id;
+
+  try {
+    await bot.sendMessage(chatId, "🔎 جارٍ تحليل الذهب XAU/USD...");
+
+    const response = await axios.get(
+      "https://api.twelvedata.com/time_series",
+      {
+        params: {
+          symbol: "XAU/USD",
+          interval: "1min",
+          outputsize: 60,
+          apikey: process.env.TWELVE_DATA_API_KEY
+        },
+        timeout: 20000
+      }
+    );
+
+    if (!response.data.values || response.data.values.length < 40) {
+      throw new Error(response.data.message || "بيانات الشموع غير كافية");
+    }
+
+    const candles = response.data.values
+      .slice()
+      .reverse()
+      .slice(0, -1);
+
+    const prices = candles.map(c => Number(c.close));
+
+    if (prices.some(p => !Number.isFinite(p))) {
+      throw new Error("بيانات الأسعار غير صالحة");
+    }
+
+    const ema9 = calculateEMA(prices, 9);
+    const ema21 = calculateEMA(prices, 21);
+    const rsi = calculateRSI(prices, 14);
+    const lastPrice = prices[prices.length - 1];
+
+    let signal = "⏸️ لا توجد إشارة";
+    let reason = "شروط الدخول غير مكتملة.";
+
+    if (ema9 > ema21 && rsi >= 50 && rsi <= 68) {
+      signal = "🟢 CALL";
+      reason = "EMA 9 أعلى من EMA 21 و RSI يؤكد الزخم الصاعد.";
+    } else if (ema9 < ema21 && rsi >= 32 && rsi < 50) {
+      signal = "🔴 PUT";
+      reason = "EMA 9 أقل من EMA 21 و RSI يؤكد الزخم الهابط.";
+    }
+
+    const message =
+      "📊 Smart IQ Signals 30\n" +
+      "🟡 GOLD XAU/USD\n\n" +
+      "السعر: " + lastPrice + "\n" +
+      "EMA 9: " + ema9.toFixed(3) + "\n" +
+      "EMA 21: " + ema21.toFixed(3) + "\n" +
+      "RSI 14: " + rsi.toFixed(2) + "\n\n" +
+      "النتيجة: " + signal + "\n" +
+      "السبب: " + reason + "\n\n" +
+      "الفاصل: دقيقة واحدة\n" +
+      "⚠️ تحليل تجريبي وليس توصية مضمونة.";
+
+    await bot.sendMessage(chatId, message);
+
+  } catch (error) {
     await bot.sendMessage(
-      msg.chat.id,
-      "تعذر جلب سعر الذهب.\nالتفاصيل: " +
-      (error.response?.data
-        ? JSON.stringify(error.response.data).slice(0, 800)
-        : error.message)
+      chatId,
+      "تعذر إجراء التحليل.\nالسبب: " + error.message
     );
   }
 });
@@ -80,5 +178,6 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log("HTTP server running on port " + PORT);
   console.log("Smart IQ Signals 30 started");
 });
+
 
 
