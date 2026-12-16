@@ -29,11 +29,6 @@ const markets = {
   USDJPY: { name: "الدولار/الين", symbol: "USD/JPY", type: "standard" },
   SOL: { name: "سولانا", symbol: "SOL/USD", type: "standard" },
 
-  EURJPY_OTC: { name: "اليورو/الين OTC", symbol: "EUR/JPY OTC", type: "otc" },
-  GBPJPY_OTC: { name: "الجنيه/الين OTC", symbol: "GBP/JPY OTC", type: "otc" },
-  AUDUSD_OTC: { name: "الأسترالي/الأمريكي OTC", symbol: "AUD/USD OTC", type: "otc" },
-  US100_OTC: { name: "ناسداك 100 OTC", symbol: "US100 OTC", type: "otc" }
-};
 
 let selectedMarket = "GOLD";
 let monitorInterval = null;
