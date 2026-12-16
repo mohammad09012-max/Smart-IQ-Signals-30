@@ -2,110 +2,72 @@
 require("dotenv").config();
 
 const TelegramBot = require("node-telegram-bot-api");
-const http = require("http");
 const axios = require("axios");
+const http = require("http");
 
-// ==========================================
-// 1. الإعدادات الأساسية
-// ==========================================
+// =====================================
+// 1. إعدادات البوت
+// =====================================
 
 const BOT_TOKEN = process.env.BOT_TOKEN;
-const TWELVE_DATA_API_KEY = process.env.TWELVE_DATA_API_KEY;
-const ADMIN_CHAT_ID = process.env.ADMIN_CHAT_ID || "";
+const API_KEY = process.env.TWELVE_DATA_API_KEY;
 const PORT = process.env.PORT || 10000;
 const API_URL = "https://api.twelvedata.com";
 
-if (!BOT_TOKEN || !TWELVE_DATA_API_KEY) {
-  console.error("BOT_TOKEN أو TWELVE_DATA_API_KEY غير موجود.");
+if (!BOT_TOKEN || !API_KEY) {
+  console.error("Missing BOT_TOKEN or TWELVE_DATA_API_KEY");
   process.exit(1);
 }
 
-const bot = new TelegramBot(BOT_TOKEN, { polling: true });
+const bot = new TelegramBot(BOT_TOKEN, {
+  polling: true
+});
 
+// الأسواق التقليدية فقط
 const markets = {
-  GOLD: { name: "الذهب", symbol: "XAU/USD", type: "standard" },
-  EURUSD: { name: "اليورو/الدولار", symbol: "EUR/USD", type: "standard" },
-  GBPUSD: { name: "الجنيه/الدولار", symbol: "GBP/USD", type: "standard" },
-  USDJPY: { name: "الدولار/الين", symbol: "USD/JPY", type: "standard" },
-  SOL: { name: "سولانا", symbol: "SOL/USD", type: "standard" },
-
+  GOLD: {
+    name: "الذهب",
+    symbol: "XAU/USD"
+  },
+  EURUSD: {
+    name: "اليورو/الدولار",
+    symbol: "EUR/USD"
+  },
+  GBPUSD: {
+    name: "الجنيه/الدولار",
+    symbol: "GBP/USD"
+  },
+  USDJPY: {
+    name: "الدولار/الين",
+    symbol: "USD/JPY"
+  },
+  SOL: {
+    name: "سولانا",
+    symbol: "SOL/USD"
+  }
+};
 
 let selectedMarket = "GOLD";
-let monitorInterval = null;
-let monitorChecks = 0;
+let monitorTimer = null;
 let monitorChatId = null;
+let monitorCount = 0;
 let isChecking = false;
-let lastSignalKey = null;
+let lastSignalKey = "";
 
 const MONITOR_INTERVAL = 60000;
 const MAX_MONITOR_CHECKS = 20;
 const TRADE_DURATION = "دقيقة واحدة";
 const MIN_ADX = 20;
 
-const VOLATILITY_PERIOD = 14;
-const MAX_CANDLE_RATIO = 2;
-const MAX_ATR_RATIO = 1.5;
-
-const NEWS_BEFORE_MINUTES = 15;
-const NEWS_AFTER_MINUTES = 15;
-const NEWS_TIME_ZONE = "Asia/Riyadh";
-
-let scheduledNews = [];
-let nextNewsId = 1;
-
-// ==========================================
-// 2. الأدوات المساعدة
-// ==========================================
-
-function isAdmin(msg) {
-  return ADMIN_CHAT_ID &&
-    String(msg.chat.id) === String(ADMIN_CHAT_ID);
-}
-
-function adminDenied(chatId) {
-  return bot.sendMessage(
-    chatId,
-    "⛔ هذا الأمر مخصص للمشرف. تحقق من ADMIN_CHAT_ID في Render."
-  );
-}
-
-function formatSaudiTime(timestamp) {
-  return new Date(timestamp).toLocaleString("ar-SA", {
-    timeZone: NEWS_TIME_ZONE
-  });
-}
-
-function isNewsBlocked(marketKey) {
-  const now = Date.now();
-
-  return scheduledNews.find(news => {
-    const applies =
-      news.marketKey === "ALL" ||
-      news.marketKey === marketKey;
-
-    const inside =
-      now >= news.timestamp - NEWS_BEFORE_MINUTES * 60000 &&
-      now <= news.timestamp + NEWS_AFTER_MINUTES * 60000;
-
-    return applies && inside;
-  }) || null;
-}
-
-// ==========================================
-// 3. جلب بيانات السوق
-// ==========================================
+// =====================================
+// 2. جلب بيانات السوق
+// =====================================
 
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
   if (!market) {
     throw new Error("السوق غير موجود.");
-  }
-
-  if (market.type === "otc") {
-    throw new Error(
-      "تحليل OTC متوقف حتى ربط مصدر بيانات مطابق لأسعار IQ Option."
-    );
   }
 
   const response = await axios.get(
@@ -115,7 +77,7 @@ async function getCandles(marketKey) {
         symbol: market.symbol,
         interval: "1min",
         outputsize: 70,
-        apikey: TWELVE_DATA_API_KEY,
+        apikey: API_KEY,
         timezone: "UTC"
       },
       timeout: 20000
@@ -138,8 +100,7 @@ async function getCandles(marketKey) {
       open: Number(item.open),
       high: Number(item.high),
       low: Number(item.low),
-      close: Number(item.close),
-      volume: Number(item.volume || 0)
+      close: Number(item.close)
     }))
     .filter(c =>
       Number.isFinite(c.open) &&
@@ -149,7 +110,7 @@ async function getCandles(marketKey) {
     )
     .reverse();
 
-  // استبعاد أحدث شمعة لاحتمال عدم اكتمالها.
+  // استبعاد أحدث شمعة لاحتمال عدم اكتمالها
   const completed = candles.slice(0, -1);
 
   if (completed.length < 40) {
@@ -159,9 +120,9 @@ async function getCandles(marketKey) {
   return completed;
 }
 
-// ==========================================
-// 4. EMA و RSI
-// ==========================================
+// =====================================
+// 3. EMA
+// =====================================
 
 function calculateEMA(prices, period) {
   if (prices.length < period) {
@@ -170,16 +131,21 @@ function calculateEMA(prices, period) {
 
   const multiplier = 2 / (period + 1);
 
-  let ema = prices
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0) / period;
+  let ema =
+    prices.slice(0, period)
+      .reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < prices.length; i++) {
-    ema = (prices[i] - ema) * multiplier + ema;
+    ema =
+      (prices[i] - ema) * multiplier + ema;
   }
 
   return ema;
 }
+
+// =====================================
+// 4. RSI
+// =====================================
 
 function calculateRSI(prices, period = 14) {
   if (prices.length < period + 1) {
@@ -196,79 +162,67 @@ function calculateRSI(prices, period = 14) {
     else losses += Math.abs(change);
   }
 
-  let averageGain = gains / period;
-  let averageLoss = losses / period;
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
 
   for (let i = period + 1; i < prices.length; i++) {
     const change = prices[i] - prices[i - 1];
 
-    averageGain =
-      (averageGain * (period - 1) + Math.max(change, 0)) / period;
+    avgGain =
+      (avgGain * (period - 1) + Math.max(change, 0)) /
+      period;
 
-    averageLoss =
-      (averageLoss * (period - 1) + Math.max(-change, 0)) / period;
+    avgLoss =
+      (avgLoss * (period - 1) + Math.max(-change, 0)) /
+      period;
   }
 
-  if (averageLoss === 0) {
-    return averageGain === 0 ? 50 : 100;
+  if (avgLoss === 0) {
+    return avgGain === 0 ? 50 : 100;
   }
 
-  const rs = averageGain / averageLoss;
+  const rs = avgGain / avgLoss;
 
   return 100 - 100 / (1 + rs);
 }
 
-// ==========================================
+// =====================================
 // 5. ADX
-// ==========================================
+// =====================================
 
 function calculateADX(candles, period = 14) {
   if (candles.length < period * 2 + 2) {
     throw new Error("بيانات ADX غير كافية.");
   }
 
-  const tr = [];
-  const plusDM = [];
-  const minusDM = [];
+  const dxValues = [];
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
     const previous = candles[i - 1];
 
-    const upMove = current.high - previous.high;
-    const downMove = previous.low - current.low;
+    const up = current.high - previous.high;
+    const down = previous.low - current.low;
 
-    tr.push(Math.max(
+    const plusDM =
+      up > down && up > 0 ? up : 0;
+
+    const minusDM =
+      down > up && down > 0 ? down : 0;
+
+    const tr = Math.max(
       current.high - current.low,
       Math.abs(current.high - previous.close),
       Math.abs(current.low - previous.close)
-    ));
-
-    plusDM.push(
-      upMove > downMove && upMove > 0 ? upMove : 0
     );
 
-    minusDM.push(
-      downMove > upMove && downMove > 0 ? downMove : 0
-    );
-  }
+    if (tr === 0) {
+      dxValues.push(0);
+      continue;
+    }
 
-  let smoothTR = tr.slice(0, period).reduce((a, b) => a + b, 0);
-  let smoothPlus = plusDM.slice(0, period).reduce((a, b) => a + b, 0);
-  let smoothMinus = minusDM.slice(0, period).reduce((a, b) => a + b, 0);
-
-  const dxValues = [];
-
-  for (let i = period; i < tr.length; i++) {
-    smoothTR = smoothTR - smoothTR / period + tr[i];
-    smoothPlus = smoothPlus - smoothPlus / period + plusDM[i];
-    smoothMinus = smoothMinus - smoothMinus / period + minusDM[i];
-
-    const plusDI =
-      smoothTR === 0 ? 0 : 100 * smoothPlus / smoothTR;
-
-    const minusDI =
-      smoothTR === 0 ? 0 : 100 * smoothMinus / smoothTR;
+    const plusDI = 100 * plusDM / tr;
+    const minusDI = 100 * minusDM / tr;
 
     const denominator = plusDI + minusDI;
 
@@ -279,96 +233,15 @@ function calculateADX(candles, period = 14) {
     );
   }
 
-  if (dxValues.length < period) {
-    throw new Error("بيانات ADX غير كافية.");
-  }
+  const recent = dxValues.slice(-period);
 
-  let adx =
-    dxValues.slice(0, period).reduce((a, b) => a + b, 0) / period;
-
-  for (let i = period; i < dxValues.length; i++) {
-    adx = (adx * (period - 1) + dxValues[i]) / period;
-  }
-
-  return adx;
+  return recent.reduce((a, b) => a + b, 0) /
+    recent.length;
 }
 
-// ==========================================
-// 6. فلتر التقلبات ATR
-// ==========================================
-
-function calculateVolatilityFilter(
-  candles,
-  period = VOLATILITY_PERIOD
-) {
-  if (candles.length < period * 2 + 2) {
-    throw new Error("بيانات التقلبات غير كافية.");
-  }
-
-  const ranges = [];
-
-  for (let i = 1; i < candles.length; i++) {
-    const current = candles[i];
-    const previous = candles[i - 1];
-
-    ranges.push(Math.max(
-      current.high - current.low,
-      Math.abs(current.high - previous.close),
-      Math.abs(current.low - previous.close)
-    ));
-  }
-
-  const latestTR = ranges[ranges.length - 1];
-
-  const previousRanges = ranges.slice(-(period + 1), -1);
-
-  const averagePreviousTR =
-    previousRanges.reduce((a, b) => a + b, 0) / period;
-
-  const recentATRValues = ranges.slice(-period);
-
-  const recentATR =
-    recentATRValues.reduce((a, b) => a + b, 0) / period;
-
-  const previousATRValues =
-    ranges.slice(-(period * 2), -period);
-
-  const previousATR =
-    previousATRValues.reduce((a, b) => a + b, 0) / period;
-
-  const candleRatio =
-    averagePreviousTR === 0 ? 0 : latestTR / averagePreviousTR;
-
-  const atrRatio =
-    previousATR === 0 ? 0 : recentATR / previousATR;
-
-  const abnormalCandle = candleRatio >= MAX_CANDLE_RATIO;
-  const risingVolatility = atrRatio >= MAX_ATR_RATIO;
-
-  let reason = "التقلبات ضمن الحدود المحددة.";
-
-  if (abnormalCandle && risingVolatility) {
-    reason = "شمعة غير طبيعية وارتفاع في التقلبات.";
-  } else if (abnormalCandle) {
-    reason = "تم اكتشاف شمعة ذات حركة غير طبيعية.";
-  } else if (risingVolatility) {
-    reason = "ارتفاع كبير في متوسط التقلبات.";
-  }
-
-  return {
-    blocked: abnormalCandle || risingVolatility,
-    latestTR,
-    recentATR,
-    previousATR,
-    candleRatio,
-    atrRatio,
-    reason
-  };
-}
-
-// ==========================================
-// 7. Stochastic
-// ==========================================
+// =====================================
+// 6. Stochastic
+// =====================================
 
 function calculateStochastic(
   candles,
@@ -379,16 +252,17 @@ function calculateStochastic(
   const rawK = [];
 
   for (let i = period - 1; i < candles.length; i++) {
-    const window = candles.slice(i - period + 1, i + 1);
+    const window =
+      candles.slice(i - period + 1, i + 1);
 
     const highest = Math.max(...window.map(c => c.high));
     const lowest = Math.min(...window.map(c => c.low));
     const close = candles[i].close;
 
-    const range = highest - lowest;
-
     rawK.push(
-      range === 0 ? 50 : ((close - lowest) / range) * 100
+      highest === lowest
+        ? 50
+        : ((close - lowest) / (highest - lowest)) * 100
     );
   }
 
@@ -412,52 +286,32 @@ function calculateStochastic(
     );
   }
 
-  if (!kValues.length || !dValues.length) {
-    throw new Error("بيانات Stochastic غير كافية.");
-  }
-
   return {
     k: kValues[kValues.length - 1],
     d: dValues[dValues.length - 1]
   };
 }
 
-function getStochasticStatus(k, d) {
-  if (k >= 80 && d >= 80) return "تشبع شرائي";
-  if (k <= 20 && d <= 20) return "تشبع بيعي";
-  if (k > d) return "الزخم يميل للصعود";
-  if (k < d) return "الزخم يميل للهبوط";
+// =====================================
+// 7. Bollinger Bands
+// =====================================
 
-  return "زخم محايد";
-}
-
-// ==========================================
-// 8. Bollinger Bands
-// ==========================================
-
-function calculateBollingerBands(
-  prices,
-  period = 20,
-  multiplier = 2
-) {
-  if (prices.length < period) {
-    throw new Error("بيانات Bollinger غير كافية.");
-  }
-
+function calculateBollinger(prices, period = 20) {
   const values = prices.slice(-period);
 
   const middle =
     values.reduce((a, b) => a + b, 0) / period;
 
-  const variance = values.reduce(
-    (sum, price) => sum + Math.pow(price - middle, 2),
-    0
-  ) / period;
+  const variance =
+    values.reduce(
+      (sum, price) => sum + Math.pow(price - middle, 2),
+      0
+    ) / period;
 
   const deviation = Math.sqrt(variance);
 
-  const upper = middle + multiplier * deviation;
-  const lower = middle - multiplier * deviation;
+  const upper = middle + 2 * deviation;
+  const lower = middle - 2 * deviation;
 
   return {
     upper,
@@ -469,38 +323,37 @@ function calculateBollingerBands(
   };
 }
 
-// ==========================================
-// 9. الدعم والمقاومة
-// ==========================================
+// =====================================
+// 8. الدعم والمقاومة
+// =====================================
 
-function calculateSupportResistance(candles, currentPrice) {
+function calculateSupportResistance(candles, price) {
+  const data = candles.slice(-60);
+
   const supports = [];
   const resistances = [];
 
-  const data = candles.slice(-60);
-
   for (let i = 2; i < data.length - 2; i++) {
-    const high = data[i].high;
-    const low = data[i].low;
+    const c = data[i];
 
-    const isHigh =
-      high > data[i - 1].high &&
-      high > data[i - 2].high &&
-      high > data[i + 1].high &&
-      high > data[i + 2].high;
-
-    const isLow =
-      low < data[i - 1].low &&
-      low < data[i - 2].low &&
-      low < data[i + 1].low &&
-      low < data[i + 2].low;
-
-    if (isHigh && high > currentPrice) {
-      resistances.push(high);
+    if (
+      c.low < data[i - 1].low &&
+      c.low < data[i - 2].low &&
+      c.low < data[i + 1].low &&
+      c.low < data[i + 2].low &&
+      c.low < price
+    ) {
+      supports.push(c.low);
     }
 
-    if (isLow && low < currentPrice) {
-      supports.push(low);
+    if (
+      c.high > data[i - 1].high &&
+      c.high > data[i - 2].high &&
+      c.high > data[i + 1].high &&
+      c.high > data[i + 2].high &&
+      c.high > price
+    ) {
+      resistances.push(c.high);
     }
   }
 
@@ -515,18 +368,54 @@ function calculateSupportResistance(candles, currentPrice) {
   return {
     support,
     resistance,
-    supportDistance: support === null
-      ? null
-      : currentPrice - support,
-    resistanceDistance: resistance === null
-      ? null
-      : resistance - currentPrice
+    nearSupport:
+      support !== null &&
+      price - support <= price * 0.001,
+
+    nearResistance:
+      resistance !== null &&
+      resistance - price <= price * 0.001
   };
 }
 
-// ==========================================
-// 10. محرك تحليل السوق
-// ==========================================
+// =====================================
+// 9. فلتر التقلبات
+// =====================================
+
+function checkVolatility(candles) {
+  const ranges = [];
+
+  for (let i = 1; i < candles.length; i++) {
+    const c = candles[i];
+    const p = candles[i - 1];
+
+    ranges.push(Math.max(
+      c.high - c.low,
+      Math.abs(c.high - p.close),
+      Math.abs(c.low - p.close)
+    ));
+  }
+
+  const latest = ranges[ranges.length - 1];
+  const previous = ranges.slice(-15, -1);
+
+  const average =
+    previous.reduce((a, b) => a + b, 0) /
+    previous.length;
+
+  const blocked =
+    average > 0 && latest >= average * 2;
+
+  return {
+    blocked,
+    latest,
+    average
+  };
+}
+
+// =====================================
+// 10. تحليل السوق
+// =====================================
 
 async function analyzeMarket(marketKey) {
   const market = markets[marketKey];
@@ -535,57 +424,49 @@ async function analyzeMarket(marketKey) {
     throw new Error("السوق غير موجود.");
   }
 
-  if (market.type === "otc") {
-    throw new Error("تحليل OTC متوقف مؤقتاً.");
-  }
-
   const candles = await getCandles(marketKey);
   const prices = candles.map(c => c.close);
 
   const currentPrice = prices[prices.length - 1];
-  const previousPrice = prices[prices.length - 2];
 
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
-  const rsi = calculateRSI(prices, 14);
-  const adx = calculateADX(candles, 14);
+  const rsi = calculateRSI(prices);
+  const adx = calculateADX(candles);
 
   const stochastic =
-    calculateStochastic(candles, 14, 3, 3);
+    calculateStochastic(candles);
 
   const bollinger =
-    calculateBollingerBands(prices, 20, 2);
+    calculateBollinger(prices);
 
   const sr =
     calculateSupportResistance(candles, currentPrice);
 
   const volatility =
-    calculateVolatilityFilter(candles);
+    checkVolatility(candles);
 
   const latest = candles[candles.length - 1];
 
-  const bullishCandle = latest.close > latest.open;
-  const bearishCandle = latest.close < latest.open;
+  const bullishCandle =
+    latest.close > latest.open;
+
+  const bearishCandle =
+    latest.close < latest.open;
 
   const bullishTrend = ema9 > ema21;
   const bearishTrend = ema9 < ema21;
 
   const bullishMomentum =
-    stochastic.k > stochastic.d && stochastic.k < 80;
+    stochastic.k > stochastic.d &&
+    stochastic.k < 80;
 
   const bearishMomentum =
-    stochastic.k < stochastic.d && stochastic.k > 20;
+    stochastic.k < stochastic.d &&
+    stochastic.k > 20;
 
   const rsiBullish = rsi > 50 && rsi < 70;
   const rsiBearish = rsi < 50 && rsi > 30;
-
-  const nearResistance =
-    sr.resistanceDistance !== null &&
-    sr.resistanceDistance <= currentPrice * 0.001;
-
-  const nearSupport =
-    sr.supportDistance !== null &&
-    sr.supportDistance <= currentPrice * 0.001;
 
   let callScore = 0;
   let putScore = 0;
@@ -605,155 +486,180 @@ async function analyzeMarket(marketKey) {
   if (currentPrice > bollinger.middle) callScore++;
   if (currentPrice < bollinger.middle) putScore++;
 
-  if (nearSupport) callScore++;
-  if (nearResistance) putScore++;
+  if (sr.nearSupport) callScore++;
+  if (sr.nearResistance) putScore++;
 
   let signal = "NO SIGNAL";
   let reason = "الشروط غير مكتملة.";
 
   if (volatility.blocked) {
-    reason = volatility.reason;
+    reason = "حركة سعرية غير طبيعية؛ تم إيقاف الإشارة.";
   } else if (adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
-  } else if (callScore >= 5 && callScore > putScore) {
-    if (nearResistance) {
-      reason = "السعر قريب من المقاومة؛ تم منع CALL.";
+  } else if (
+    callScore >= 5 &&
+    callScore > putScore
+  ) {
+    if (sr.nearResistance) {
+      reason = "السعر قريب من المقاومة.";
     } else if (stochastic.k >= 80) {
       reason = "تشبع شرائي؛ تم منع CALL.";
     } else {
       signal = "CALL";
-      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
+      reason = "توافق مؤشرات الاتجاه والزخم.";
     }
-  } else if (putScore >= 5 && putScore > callScore) {
-    if (nearSupport) {
-      reason = "السعر قريب من الدعم؛ تم منع PUT.";
+  } else if (
+    putScore >= 5 &&
+    putScore > callScore
+  ) {
+    if (sr.nearSupport) {
+      reason = "السعر قريب من الدعم.";
     } else if (stochastic.k <= 20) {
       reason = "تشبع بيعي؛ تم منع PUT.";
     } else {
       signal = "PUT";
-      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
+      reason = "توافق مؤشرات الاتجاه والزخم.";
     }
   }
 
   const confidence = Math.min(
     95,
-    Math.round((Math.max(callScore, putScore) / 7) * 100)
+    Math.round(
+      Math.max(callScore, putScore) / 7 * 100
+    )
   );
 
   return {
-    marketKey,
-    marketName: market.name,
-    symbol: market.symbol,
+    market,
     currentPrice,
-    previousPrice,
     ema9,
     ema21,
     rsi,
     adx,
     stochastic,
-    stochasticStatus: getStochasticStatus(
-      stochastic.k,
-      stochastic.d
-    ),
     bollinger,
-    supportResistance: sr,
+    sr,
     volatility,
     callScore,
     putScore,
     confidence,
     signal,
     reason,
-    tradeDuration: TRADE_DURATION,
-    dataInterval: "دقيقة واحدة",
-    analysisTime: new Date().toLocaleString("ar-SA", {
-      timeZone: NEWS_TIME_ZONE
+    time: new Date().toLocaleString("ar-SA", {
+      timeZone: "Asia/Riyadh"
     })
   };
 }
 
-// ==========================================
-// 11. تنسيق التقرير
-// ==========================================
+// =====================================
+// 11. تقرير التحليل
+// =====================================
 
-function formatAnalysis(result) {
+function formatAnalysis(r) {
   const signalText =
-    result.signal === "CALL"
+    r.signal === "CALL"
       ? "🟢 CALL — صعود"
-      : result.signal === "PUT"
+      : r.signal === "PUT"
         ? "🔴 PUT — هبوط"
         : "⚪ لا توجد إشارة";
 
-  const fmt = value =>
-    value === null || value === undefined
-      ? "غير محدد"
-      : Number(value).toFixed(5);
-
-  const sr = result.supportResistance;
+  const fmt = v =>
+    v === null ? "غير محدد" : Number(v).toFixed(5);
 
   return `
 📊 SMART IQ SIGNALS 30
 
-السوق: ${result.marketName}
-الرمز: ${result.symbol}
+السوق: ${r.market.name}
+الرمز: ${r.market.symbol}
 
-💰 السعر: ${result.currentPrice}
+💰 السعر: ${r.currentPrice}
 
-EMA 9: ${result.ema9.toFixed(5)}
-EMA 21: ${result.ema21.toFixed(5)}
+EMA 9: ${r.ema9.toFixed(5)}
+EMA 21: ${r.ema21.toFixed(5)}
 
-RSI 14: ${result.rsi.toFixed(2)}
-ADX 14: ${result.adx.toFixed(2)}
+RSI 14: ${r.rsi.toFixed(2)}
+ADX 14: ${r.adx.toFixed(2)}
 
-Stochastic K: ${result.stochastic.k.toFixed(2)}
-Stochastic D: ${result.stochastic.d.toFixed(2)}
-الحالة: ${result.stochasticStatus}
+Stochastic K: ${r.stochastic.k.toFixed(2)}
+Stochastic D: ${r.stochastic.d.toFixed(2)}
 
-Bollinger Upper: ${fmt(result.bollinger.upper)}
-Bollinger Middle: ${fmt(result.bollinger.middle)}
-Bollinger Lower: ${fmt(result.bollinger.lower)}
-Bollinger Width: ${result.bollinger.width.toFixed(3)}%
+Bollinger Upper: ${fmt(r.bollinger.upper)}
+Bollinger Middle: ${fmt(r.bollinger.middle)}
+Bollinger Lower: ${fmt(r.bollinger.lower)}
 
-الدعم: ${fmt(sr.support)}
-المقاومة: ${fmt(sr.resistance)}
+الدعم: ${fmt(r.sr.support)}
+المقاومة: ${fmt(r.sr.resistance)}
 
-قوة CALL: ${result.callScore}/7
-قوة PUT: ${result.putScore}/7
+قوة CALL: ${r.callScore}/7
+قوة PUT: ${r.putScore}/7
 
-التقييم الحسابي: ${result.confidence}%
+التقييم الحسابي: ${r.confidence}%
 
 ${signalText}
 
-⏱ مدة الصفقة المقترحة: ${result.tradeDuration}
-📊 فاصل البيانات: ${result.dataInterval}
+⏱ مدة الصفقة المقترحة: ${TRADE_DURATION}
+📊 فاصل البيانات: دقيقة واحدة
 
-السبب: ${result.reason}
+السبب: ${r.reason}
 
-🕒 ${result.analysisTime}
+🕒 ${r.time}
 
-⚠️ التقييم الحسابي ليس احتمالاً مضموناً للربح.
+⚠️ الإشارات تحليلية وليست ضماناً للربح.
 `;
 }
 
-// ==========================================
-// 12. أوامر Telegram
-// ==========================================
+// =====================================
+// 12. أمر التحليل
+// =====================================
+
+async function sendAnalysis(chatId) {
+  try {
+    await bot.sendMessage(
+      chatId,
+      "⏳ جارٍ جلب البيانات وتحليل السوق..."
+    );
+
+    const result =
+      await analyzeMarket(selectedMarket);
+
+    await bot.sendMessage(
+      chatId,
+      formatAnalysis(result)
+    );
+
+  } catch (error) {
+    console.error("Analysis error:", error.message);
+
+    await bot.sendMessage(
+      chatId,
+      `❌ تعذر التحليل.\nالسبب: ${error.message}`
+    );
+  }
+}
+
+// =====================================
+// 13. أوامر Telegram
+// =====================================
 
 bot.onText(/^\/start$/, async msg => {
   await bot.sendMessage(msg.chat.id, `
 مرحباً بك في SMART IQ SIGNALS 30 👋
 
-أوامر البوت:
+الأسواق المتاحة:
+الذهب، EUR/USD، GBP/USD، USD/JPY، SOL/USD.
 
-/markets - عرض الأسواق
+الأوامر:
+
+/markets - اختيار السوق
 /analyze - تحليل السوق
 /status - حالة البوت
 /myid - رقم المحادثة
 /startmonitor - بدء المراقبة
 /stopmonitor - إيقاف المراقبة
 
-الأسواق التقليدية تستخدم Twelve Data.
-أسواق OTC متاحة بالقائمة لكن تحليلها متوقف مؤقتاً.
-`);
+مدة التحليل: دقيقة واحدة.
+مصدر البيانات: Twelve Data.
+  `);
 });
 
 bot.onText(/^\/myid$/, async msg => {
@@ -764,51 +670,49 @@ bot.onText(/^\/myid$/, async msg => {
 });
 
 bot.onText(/^\/status$/, async msg => {
-  const market = markets[selectedMarket];
-
   await bot.sendMessage(msg.chat.id, `
 📊 SMART IQ SIGNALS 30
 
 الحالة: 🟢 متصل
-السوق: ${market.name}
-الرمز: ${market.symbol}
-نوع السوق: ${market.type}
-
-المراقبة: ${monitorInterval ? "تعمل" : "متوقفة"}
+السوق: ${markets[selectedMarket].name}
+الرمز: ${markets[selectedMarket].symbol}
+المراقبة: ${monitorTimer ? "تعمل" : "متوقفة"}
 مدة الصفقة المقترحة: ${TRADE_DURATION}
-فاصل البيانات: دقيقة واحدة
-`);
+  `);
 });
 
-// ==========================================
-// 13. قائمة الأسواق
-// ==========================================
+// =====================================
+// 14. قائمة الأسواق
+// =====================================
 
 function getMarketsKeyboard() {
   return {
     inline_keyboard: [
       [
-        { text: "🥇 الذهب XAU/USD", callback_data: "market_GOLD" }
+        {
+          text: "🥇 الذهب XAU/USD",
+          callback_data: "market_GOLD"
+        }
       ],
       [
-        { text: "EUR/USD", callback_data: "market_EURUSD" },
-        { text: "GBP/USD", callback_data: "market_GBPUSD" }
+        {
+          text: "EUR/USD",
+          callback_data: "market_EURUSD"
+        },
+        {
+          text: "GBP/USD",
+          callback_data: "market_GBPUSD"
+        }
       ],
       [
-        { text: "USD/JPY", callback_data: "market_USDJPY" },
-        { text: "SOL/USD", callback_data: "market_SOL" }
-      ],
-      [
-        { text: "EUR/JPY OTC", callback_data: "market_EURJPY_OTC" }
-      ],
-      [
-        { text: "GBP/JPY OTC", callback_data: "market_GBPJPY_OTC" }
-      ],
-      [
-        { text: "AUD/USD OTC", callback_data: "market_AUDUSD_OTC" }
-      ],
-      [
-        { text: "US100 OTC", callback_data: "market_US100_OTC" }
+        {
+          text: "USD/JPY",
+          callback_data: "market_USDJPY"
+        },
+        {
+          text: "SOL/USD",
+          callback_data: "market_SOL"
+        }
       ]
     ]
   };
@@ -817,10 +721,16 @@ function getMarketsKeyboard() {
 bot.onText(/^\/markets$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
-    "📊 اختر السوق:\n🟢 الأسواق التقليدية قابلة للتحليل.\n🟠 أسواق OTC متوقفة مؤقتاً.",
-    { reply_markup: getMarketsKeyboard() }
+    "📊 اختر السوق الذي تريد تحليله:",
+    {
+      reply_markup: getMarketsKeyboard()
+    }
   );
 });
+
+// =====================================
+// 15. اختيار السوق
+// =====================================
 
 bot.on("callback_query", async query => {
   try {
@@ -829,9 +739,8 @@ bot.on("callback_query", async query => {
     if (!data.startsWith("market_")) return;
 
     const marketKey = data.slice(7);
-    const market = markets[marketKey];
 
-    if (!market) {
+    if (!markets[marketKey]) {
       await bot.answerCallbackQuery(query.id, {
         text: "السوق غير موجود."
       });
@@ -841,292 +750,108 @@ bot.on("callback_query", async query => {
     selectedMarket = marketKey;
 
     await bot.answerCallbackQuery(query.id, {
-      text: `تم اختيار ${market.name}`
+      text: "تم اختيار السوق."
     });
 
-    await bot.sendMessage(query.message.chat.id, `
-✅ تم اختيار ${market.name}
-الرمز: ${market.symbol}
+    await bot.sendMessage(
+      query.message.chat.id,
+      `تم اختيار ${markets[marketKey].name}.\nأرسل /analyze للتحليل.`
+    );
 
-${market.type === "otc"
-  ? "⚠️ تحليل OTC متوقف مؤقتاً."
-  : "🟢 يمكن تحليل السوق عبر Twelve Data."}
-
-أرسل /analyze للتحليل.
-`);
   } catch (error) {
-    console.error("Callback error:", error.message);
+    console.error("Selection error:", error.message);
   }
 });
 
-// ==========================================
-// 14. أمر التحليل
-// ==========================================
+// =====================================
+// 16. بدء المراقبة
+// =====================================
 
-bot.onText(/^\/analyze$/, async msg => {
-  const chatId = msg.chat.id;
-
-  await bot.sendMessage(
-    chatId,
-    `⏳ جارٍ تحليل ${markets[selectedMarket].name}...`
-  );
-
-  try {
-    const result = await analyzeMarket(selectedMarket);
-
-    await bot.sendMessage(
-      chatId,
-      formatAnalysis(result)
-    );
-  } catch (error) {
-    console.error("Analysis error:", error.message);
-
-    await bot.sendMessage(
-      chatId,
-      `⚠️ تعذر التحليل:\n${error.message}`
+bot.onText(/^\/startmonitor$/, async msg => {
+  if (monitorTimer) {
+    return bot.sendMessage(
+      msg.chat.id,
+      "المراقبة تعمل بالفعل."
     );
   }
-});
 
-// ==========================================
-// 15. أوامر الأخبار الاقتصادية
-// ==========================================
-
-bot.onText(
-  /^\/newsadd(?:@\w+)?\s+(\S+)\s+(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})\s+(.+)$/i,
-  async (msg, match) => {
-    const chatId = msg.chat.id;
-
-    if (!isAdmin(msg)) return adminDenied(chatId);
-
-    const marketKey = match[1].toUpperCase();
-    const date = match[2];
-    const time = match[3];
-    const title = match[4].trim();
-
-    if (marketKey !== "ALL" && !markets[marketKey]) {
-      return bot.sendMessage(
-        chatId,
-        "السوق غير معروف. استخدم ALL أو مفتاح سوق صحيح."
-      );
-    }
-
-    const timestamp =
-      new Date(`${date}T${time}:00+03:00`).getTime();
-
-    if (!Number.isFinite(timestamp) || timestamp <= Date.now()) {
-      return bot.sendMessage(
-        chatId,
-        "التاريخ أو الوقت غير صحيح أو أن موعد الخبر قد مضى."
-      );
-    }
-
-    const news = {
-      id: nextNewsId++,
-      marketKey,
-      title,
-      timestamp
-    };
-
-    scheduledNews.push(news);
-
-    await bot.sendMessage(chatId, `
-✅ تمت إضافة الخبر.
-
-رقم الخبر: ${news.id}
-السوق: ${marketKey}
-الخبر: ${title}
-الموعد: ${formatSaudiTime(timestamp)}
-
-سيوقف الفلتر الإشارات قبل الخبر وبعده لمدة 15 دقيقة.
-`);
-  }
-);
-
-bot.onText(/^\/newslist(?:@\w+)?$/, async msg => {
-  if (!isAdmin(msg)) return adminDenied(msg.chat.id);
-
-  if (!scheduledNews.length) {
-    return bot.sendMessage(msg.chat.id, "لا توجد أخبار مجدولة.");
-  }
-
-  const lines = scheduledNews.map(news =>
-    `رقم ${news.id} | ${news.marketKey}\n${news.title}\n${formatSaudiTime(news.timestamp)}`
-  );
+  monitorChatId = msg.chat.id;
+  monitorCount = 0;
+  lastSignalKey = "";
 
   await bot.sendMessage(
     msg.chat.id,
-    "📰 الأخبار المجدولة:\n\n" + lines.join("\n\n")
+    `🔄 بدأت مراقبة ${markets[selectedMarket].name}.\nالفحص كل دقيقة، ولمدة 20 فحصاً.`
   );
-});
 
-bot.onText(/^\/newsremove(?:@\w+)?\s+(\d+)$/i, async (msg, match) => {
-  if (!isAdmin(msg)) return adminDenied(msg.chat.id);
+  monitorTimer = setInterval(async () => {
+    if (isChecking) return;
 
-  const id = Number(match[1]);
-  const index = scheduledNews.findIndex(news => news.id === id);
+    isChecking = true;
 
-  if (index === -1) {
-    return bot.sendMessage(msg.chat.id, "لم يتم العثور على الخبر.");
-  }
+    const destination = monitorChatId;
 
-  const removed = scheduledNews.splice(index, 1)[0];
+    try {
+      if (!destination) return;
 
-  await bot.sendMessage(
-    msg.chat.id,
-    `✅ تم حذف الخبر: ${removed.title}`
-  );
-});
+      const result =
+        await analyzeMarket(selectedMarket);
 
-bot.onText(/^\/newsstatus(?:@\w+)?$/, async msg => {
-  if (!isAdmin(msg)) return adminDenied(msg.chat.id);
+      monitorCount++;
 
-  await bot.sendMessage(msg.chat.id, `
-📰 فلتر الأخبار
-
-الحالة: مفعّل
-قبل الخبر: ${NEWS_BEFORE_MINUTES} دقيقة
-بعد الخبر: ${NEWS_AFTER_MINUTES} دقيقة
-المنطقة الزمنية: ${NEWS_TIME_ZONE}
-الأخبار المجدولة: ${scheduledNews.length}
-
-مثال:
- /newsadd ALL 2026-12-17 15:30 اسم الخبر
-`);
-});
-
-// ==========================================
-// 16. المراقبة التلقائية
-// ==========================================
-
-async function checkMarket() {
-  if (isChecking || !monitorInterval || !monitorChatId) return;
-
-  isChecking = true;
-
-  try {
-    const marketKey = selectedMarket;
-    const market = markets[marketKey];
-
-    if (!market || market.type === "otc") {
-      await bot.sendMessage(
-        monitorChatId,
-        "⚠️ توقفت المراقبة لأن السوق المختار OTC."
-      );
-
-      clearInterval(monitorInterval);
-      monitorInterval = null;
-      monitorChatId = null;
-      monitorChecks = 0;
-      return;
-    }
-
-    const news = isNewsBlocked(marketKey);
-
-    if (news) {
-      console.log(`News filter active: ${news.title}`);
-      monitorChecks++;
-    } else {
-      const result = await analyzeMarket(marketKey);
-      monitorChecks++;
-
-      if (result.signal === "CALL" || result.signal === "PUT") {
-        const signalKey = [
-          result.marketKey,
-          result.signal,
-          result.currentPrice
-        ].join("_");
+      if (result.signal !== "NO SIGNAL") {
+        const signalKey =
+          `${selectedMarket}_${result.signal}_${result.currentPrice}`;
 
         if (signalKey !== lastSignalKey) {
           lastSignalKey = signalKey;
 
           await bot.sendMessage(
-            monitorChatId,
-            "🚨 إشارة جديدة\n\n" + formatAnalysis(result)
+            destination,
+            "🔔 إشارة جديدة\n\n" +
+            formatAnalysis(result)
           );
         }
       }
+
+      if (monitorCount >= MAX_MONITOR_CHECKS) {
+        clearInterval(monitorTimer);
+        monitorTimer = null;
+        monitorChatId = null;
+
+        await bot.sendMessage(
+          destination,
+          "⏹ انتهت المراقبة بعد 20 فحصاً."
+        );
+      }
+
+    } catch (error) {
+      console.error("Monitor error:", error.message);
+
+      if (destination) {
+        await bot.sendMessage(
+          destination,
+          `⚠️ تعذر جلب البيانات: ${error.message}`
+        );
+      }
+    } finally {
+      isChecking = false;
     }
 
-    if (monitorChecks >= MAX_MONITOR_CHECKS && monitorInterval) {
-      const destination = monitorChatId;
-
-      clearInterval(monitorInterval);
-      monitorInterval = null;
-      monitorChatId = null;
-      monitorChecks = 0;
-
-      await bot.sendMessage(
-        destination,
-        "⏹ انتهت دورة المراقبة بعد 20 فحصاً. أرسل /startmonitor لتشغيل دورة جديدة."
-      );
-    }
-  } catch (error) {
-    console.error("Monitor error:", error.message);
-
-    if (monitorChatId) {
-      await bot.sendMessage(
-        monitorChatId,
-        `⚠️ خطأ أثناء المراقبة:\n${error.message}`
-      ).catch(() => {});
-    }
-  } finally {
-    isChecking = false;
-  }
-}
-
-// ==========================================
-// 17. تشغيل وإيقاف المراقبة
-// ==========================================
-
-bot.onText(/^\/startmonitor$/, async msg => {
-  const chatId = msg.chat.id;
-  const market = markets[selectedMarket];
-
-  if (monitorInterval) {
-    return bot.sendMessage(
-      chatId,
-      "المراقبة تعمل بالفعل. أرسل /stopmonitor لإيقافها."
-    );
-  }
-
-  if (!market || market.type === "otc") {
-    return bot.sendMessage(
-      chatId,
-      "⚠️ اختر سوقاً تقليدياً. أسواق OTC غير مفعلة للتحليل."
-    );
-  }
-
-  monitorChatId = chatId;
-  monitorChecks = 0;
-  lastSignalKey = null;
-
-  await bot.sendMessage(chatId, `
-🟢 بدأت المراقبة التلقائية.
-
-السوق: ${market.name}
-الرمز: ${market.symbol}
-
-الفاصل: دقيقة واحدة
-عدد الفحوصات: 20
-`);
-
-  monitorInterval = setInterval(
-    checkMarket,
-    MONITOR_INTERVAL
-  );
-
-  await checkMarket();
+  }, MONITOR_INTERVAL);
 });
 
-bot.onText(/^\/stopmonitor$/, async msg => {
-  if (monitorInterval) {
-    clearInterval(monitorInterval);
-  }
+// =====================================
+// 17. إيقاف المراقبة
+// =====================================
 
-  monitorInterval = null;
-  monitorChatId = null;
-  monitorChecks = 0;
+bot.onText(/^\/stopmonitor$/, async msg => {
+  if (monitorTimer) {
+    clearInterval(monitorTimer);
+    monitorTimer = null;
+    monitorChatId = null;
+    monitorCount = 0;
+  }
 
   await bot.sendMessage(
     msg.chat.id,
@@ -1134,41 +859,32 @@ bot.onText(/^\/stopmonitor$/, async msg => {
   );
 });
 
-// ==========================================
-// 18. معالجة أخطاء Telegram
-// ==========================================
+// =====================================
+// 18. معالجة الأخطاء
+// =====================================
 
 bot.on("polling_error", error => {
   console.error("Telegram polling error:", error.message);
 });
 
 bot.on("error", error => {
-  console.error("Telegram bot error:", error.message);
+  console.error("Telegram error:", error.message);
 });
 
-// ==========================================
+// =====================================
 // 19. خادم Render
-// ==========================================
+// =====================================
 
 const server = http.createServer((req, res) => {
-  if (req.url === "/" || req.url === "/health") {
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8"
-    });
-
-    res.end("SMART IQ SIGNALS 30 is running");
-    return;
-  }
-
-  res.writeHead(404, {
+  res.writeHead(200, {
     "Content-Type": "text/plain; charset=utf-8"
   });
 
-  res.end("Not Found");
+  res.end("SMART IQ SIGNALS 30 is running");
 });
 
 server.listen(PORT, "0.0.0.0", () => {
   console.log(
-    `SMART IQ SIGNALS 30 listening on port ${PORT}`
+    `SMART IQ SIGNALS 30 running on port ${PORT}`
   );
 });
