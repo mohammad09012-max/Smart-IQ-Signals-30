@@ -23,28 +23,12 @@ const bot = new TelegramBot(BOT_TOKEN, {
   polling: true
 });
 
-// الأسواق التقليدية فقط
 const markets = {
-  GOLD: {
-    name: "الذهب",
-    symbol: "XAU/USD"
-  },
-  EURUSD: {
-    name: "اليورو/الدولار",
-    symbol: "EUR/USD"
-  },
-  GBPUSD: {
-    name: "الجنيه/الدولار",
-    symbol: "GBP/USD"
-  },
-  USDJPY: {
-    name: "الدولار/الين",
-    symbol: "USD/JPY"
-  },
-  SOL: {
-    name: "سولانا",
-    symbol: "SOL/USD"
-  }
+  GOLD: { name: "الذهب", symbol: "XAU/USD" },
+  EURUSD: { name: "اليورو/الدولار", symbol: "EUR/USD" },
+  GBPUSD: { name: "الجنيه/الدولار", symbol: "GBP/USD" },
+  USDJPY: { name: "الدولار/الين", symbol: "USD/JPY" },
+  SOL: { name: "سولانا", symbol: "SOL/USD" }
 };
 
 let selectedMarket = "GOLD";
@@ -66,9 +50,7 @@ const MIN_ADX = 20;
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
-  if (!market) {
-    throw new Error("السوق غير موجود.");
-  }
+  if (!market) throw new Error("السوق غير موجود.");
 
   const response = await axios.get(
     `${API_URL}/time_series`,
@@ -85,13 +67,13 @@ async function getCandles(marketKey) {
   );
 
   if (response.data?.status === "error") {
-    throw new Error(
-      response.data.message || "خطأ من مزود البيانات."
-    );
+    throw new Error(response.data.message || "خطأ من Twelve Data.");
   }
 
   if (!Array.isArray(response.data?.values)) {
-    throw new Error("لم تصل بيانات الشموع.");
+    throw new Error(
+      response.data?.message || "لم تصل بيانات الشموع."
+    );
   }
 
   const candles = response.data.values
@@ -110,7 +92,6 @@ async function getCandles(marketKey) {
     )
     .reverse();
 
-  // استبعاد أحدث شمعة لاحتمال عدم اكتمالها
   const completed = candles.slice(0, -1);
 
   if (completed.length < 40) {
@@ -131,13 +112,11 @@ function calculateEMA(prices, period) {
 
   const multiplier = 2 / (period + 1);
 
-  let ema =
-    prices.slice(0, period)
-      .reduce((a, b) => a + b, 0) / period;
+  let ema = prices.slice(0, period)
+    .reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < prices.length; i++) {
-    ema =
-      (prices[i] - ema) * multiplier + ema;
+    ema = (prices[i] - ema) * multiplier + ema;
   }
 
   return ema;
@@ -195,7 +174,9 @@ function calculateADX(candles, period = 14) {
     throw new Error("بيانات ADX غير كافية.");
   }
 
-  const dxValues = [];
+  const trValues = [];
+  const plusDMValues = [];
+  const minusDMValues = [];
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
@@ -204,26 +185,40 @@ function calculateADX(candles, period = 14) {
     const up = current.high - previous.high;
     const down = previous.low - current.low;
 
-    const plusDM =
-      up > down && up > 0 ? up : 0;
+    plusDMValues.push(
+      up > down && up > 0 ? up : 0
+    );
 
-    const minusDM =
-      down > up && down > 0 ? down : 0;
+    minusDMValues.push(
+      down > up && down > 0 ? down : 0
+    );
 
-    const tr = Math.max(
+    trValues.push(Math.max(
       current.high - current.low,
       Math.abs(current.high - previous.close),
       Math.abs(current.low - previous.close)
-    );
+    ));
+  }
+
+  const dxValues = [];
+
+  for (let i = period - 1; i < trValues.length; i++) {
+    const tr = trValues.slice(i - period + 1, i + 1)
+      .reduce((a, b) => a + b, 0);
+
+    const plus = plusDMValues.slice(i - period + 1, i + 1)
+      .reduce((a, b) => a + b, 0);
+
+    const minus = minusDMValues.slice(i - period + 1, i + 1)
+      .reduce((a, b) => a + b, 0);
 
     if (tr === 0) {
       dxValues.push(0);
       continue;
     }
 
-    const plusDI = 100 * plusDM / tr;
-    const minusDI = 100 * minusDM / tr;
-
+    const plusDI = 100 * plus / tr;
+    const minusDI = 100 * minus / tr;
     const denominator = plusDI + minusDI;
 
     dxValues.push(
@@ -231,6 +226,10 @@ function calculateADX(candles, period = 14) {
         ? 0
         : 100 * Math.abs(plusDI - minusDI) / denominator
     );
+  }
+
+  if (dxValues.length < period) {
+    throw new Error("بيانات ADX غير كافية.");
   }
 
   const recent = dxValues.slice(-period);
@@ -252,17 +251,15 @@ function calculateStochastic(
   const rawK = [];
 
   for (let i = period - 1; i < candles.length; i++) {
-    const window =
-      candles.slice(i - period + 1, i + 1);
+    const window = candles.slice(i - period + 1, i + 1);
 
     const highest = Math.max(...window.map(c => c.high));
     const lowest = Math.min(...window.map(c => c.low));
-    const close = candles[i].close;
 
     rawK.push(
       highest === lowest
         ? 50
-        : ((close - lowest) / (highest - lowest)) * 100
+        : ((candles[i].close - lowest) / (highest - lowest)) * 100
     );
   }
 
@@ -286,6 +283,10 @@ function calculateStochastic(
     );
   }
 
+  if (!kValues.length || !dValues.length) {
+    throw new Error("بيانات Stochastic غير كافية.");
+  }
+
   return {
     k: kValues[kValues.length - 1],
     d: dValues[dValues.length - 1]
@@ -297,6 +298,10 @@ function calculateStochastic(
 // =====================================
 
 function calculateBollinger(prices, period = 20) {
+  if (prices.length < period) {
+    throw new Error("بيانات Bollinger غير كافية.");
+  }
+
   const values = prices.slice(-period);
 
   const middle =
@@ -368,6 +373,7 @@ function calculateSupportResistance(candles, price) {
   return {
     support,
     resistance,
+
     nearSupport:
       support !== null &&
       price - support <= price * 0.001,
@@ -399,15 +405,12 @@ function checkVolatility(candles) {
   const latest = ranges[ranges.length - 1];
   const previous = ranges.slice(-15, -1);
 
-  const average =
-    previous.reduce((a, b) => a + b, 0) /
-    previous.length;
-
-  const blocked =
-    average > 0 && latest >= average * 2;
+  const average = previous.length
+    ? previous.reduce((a, b) => a + b, 0) / previous.length
+    : 0;
 
   return {
-    blocked,
+    blocked: average > 0 && latest >= average * 2,
     latest,
     average
   };
@@ -434,25 +437,15 @@ async function analyzeMarket(marketKey) {
   const rsi = calculateRSI(prices);
   const adx = calculateADX(candles);
 
-  const stochastic =
-    calculateStochastic(candles);
-
-  const bollinger =
-    calculateBollinger(prices);
-
-  const sr =
-    calculateSupportResistance(candles, currentPrice);
-
-  const volatility =
-    checkVolatility(candles);
+  const stochastic = calculateStochastic(candles);
+  const bollinger = calculateBollinger(prices);
+  const sr = calculateSupportResistance(candles, currentPrice);
+  const volatility = checkVolatility(candles);
 
   const latest = candles[candles.length - 1];
 
-  const bullishCandle =
-    latest.close > latest.open;
-
-  const bearishCandle =
-    latest.close < latest.open;
+  const bullishCandle = latest.close > latest.open;
+  const bearishCandle = latest.close < latest.open;
 
   const bullishTrend = ema9 > ema21;
   const bearishTrend = ema9 < ema21;
@@ -496,10 +489,7 @@ async function analyzeMarket(marketKey) {
     reason = "حركة سعرية غير طبيعية؛ تم إيقاف الإشارة.";
   } else if (adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
-  } else if (
-    callScore >= 5 &&
-    callScore > putScore
-  ) {
+  } else if (callScore >= 5 && callScore > putScore) {
     if (sr.nearResistance) {
       reason = "السعر قريب من المقاومة.";
     } else if (stochastic.k >= 80) {
@@ -508,10 +498,7 @@ async function analyzeMarket(marketKey) {
       signal = "CALL";
       reason = "توافق مؤشرات الاتجاه والزخم.";
     }
-  } else if (
-    putScore >= 5 &&
-    putScore > callScore
-  ) {
+  } else if (putScore >= 5 && putScore > callScore) {
     if (sr.nearSupport) {
       reason = "السعر قريب من الدعم.";
     } else if (stochastic.k <= 20) {
@@ -524,9 +511,7 @@ async function analyzeMarket(marketKey) {
 
   const confidence = Math.min(
     95,
-    Math.round(
-      Math.max(callScore, putScore) / 7 * 100
-    )
+    Math.round(Math.max(callScore, putScore) / 7 * 100)
   );
 
   return {
@@ -609,7 +594,7 @@ ${signalText}
 }
 
 // =====================================
-// 12. أمر التحليل
+// 12. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -619,8 +604,7 @@ async function sendAnalysis(chatId) {
       "⏳ جارٍ جلب البيانات وتحليل السوق..."
     );
 
-    const result =
-      await analyzeMarket(selectedMarket);
+    const result = await analyzeMarket(selectedMarket);
 
     await bot.sendMessage(
       chatId,
@@ -628,7 +612,7 @@ async function sendAnalysis(chatId) {
     );
 
   } catch (error) {
-    console.error("Analysis error:", error.message);
+    console.error("Analysis error:", error);
 
     await bot.sendMessage(
       chatId,
@@ -641,8 +625,13 @@ async function sendAnalysis(chatId) {
 // 13. أوامر Telegram
 // =====================================
 
-bot.onText(/^\/start$/, async msg => {
-  await bot.sendMessage(msg.chat.id, `
+bot.on("message", msg => {
+  console.log("Telegram message received:", msg.text);
+});
+
+bot.onText(/^\/start(?:@\w+)?$/, async msg => {
+  try {
+    await bot.sendMessage(msg.chat.id, `
 مرحباً بك في SMART IQ SIGNALS 30 👋
 
 الأسواق المتاحة:
@@ -659,17 +648,25 @@ bot.onText(/^\/start$/, async msg => {
 
 مدة التحليل: دقيقة واحدة.
 مصدر البيانات: Twelve Data.
-  `);
+    `);
+  } catch (error) {
+    console.error("Start command error:", error);
+  }
 });
 
-bot.onText(/^\/myid$/, async msg => {
+bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
+  console.log("Analyze command received");
+  await sendAnalysis(msg.chat.id);
+});
+
+bot.onText(/^\/myid(?:@\w+)?$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
     `رقم المحادثة:\n${msg.chat.id}`
   );
 });
 
-bot.onText(/^\/status$/, async msg => {
+bot.onText(/^\/status(?:@\w+)?$/, async msg => {
   await bot.sendMessage(msg.chat.id, `
 📊 SMART IQ SIGNALS 30
 
@@ -718,7 +715,7 @@ function getMarketsKeyboard() {
   };
 }
 
-bot.onText(/^\/markets$/, async msg => {
+bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
     "📊 اختر السوق الذي تريد تحليله:",
@@ -759,7 +756,7 @@ bot.on("callback_query", async query => {
     );
 
   } catch (error) {
-    console.error("Selection error:", error.message);
+    console.error("Selection error:", error);
   }
 });
 
@@ -767,7 +764,7 @@ bot.on("callback_query", async query => {
 // 16. بدء المراقبة
 // =====================================
 
-bot.onText(/^\/startmonitor$/, async msg => {
+bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   if (monitorTimer) {
     return bot.sendMessage(
       msg.chat.id,
@@ -794,8 +791,7 @@ bot.onText(/^\/startmonitor$/, async msg => {
     try {
       if (!destination) return;
 
-      const result =
-        await analyzeMarket(selectedMarket);
+      const result = await analyzeMarket(selectedMarket);
 
       monitorCount++;
 
@@ -808,8 +804,7 @@ bot.onText(/^\/startmonitor$/, async msg => {
 
           await bot.sendMessage(
             destination,
-            "🔔 إشارة جديدة\n\n" +
-            formatAnalysis(result)
+            "🔔 إشارة جديدة\n\n" + formatAnalysis(result)
           );
         }
       }
@@ -826,7 +821,7 @@ bot.onText(/^\/startmonitor$/, async msg => {
       }
 
     } catch (error) {
-      console.error("Monitor error:", error.message);
+      console.error("Monitor error:", error);
 
       if (destination) {
         await bot.sendMessage(
@@ -845,7 +840,7 @@ bot.onText(/^\/startmonitor$/, async msg => {
 // 17. إيقاف المراقبة
 // =====================================
 
-bot.onText(/^\/stopmonitor$/, async msg => {
+bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
   if (monitorTimer) {
     clearInterval(monitorTimer);
     monitorTimer = null;
@@ -860,16 +855,27 @@ bot.onText(/^\/stopmonitor$/, async msg => {
 });
 
 // =====================================
-// 18. معالجة الأخطاء
+// 18. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
-  console.error("Telegram polling error:", error.message);
+  console.error("TELEGRAM POLLING ERROR:", error);
 });
 
 bot.on("error", error => {
-  console.error("Telegram error:", error.message);
+  console.error("TELEGRAM ERROR:", error);
 });
+
+// تأكيد هوية البوت عند التشغيل
+bot.getMe()
+  .then(info => {
+    console.log(
+      `Telegram bot connected: @${info.username}`
+    );
+  })
+  .catch(error => {
+    console.error("Telegram connection failed:", error.message);
+  });
 
 // =====================================
 // 19. خادم Render
