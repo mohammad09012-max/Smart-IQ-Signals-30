@@ -19,9 +19,7 @@ if (!BOT_TOKEN || !API_KEY) {
   process.exit(1);
 }
 
-const bot = new TelegramBot(BOT_TOKEN, {
-  polling: true
-});
+const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
 const markets = {
   GOLD: { name: "الذهب", symbol: "XAU/USD" },
@@ -32,6 +30,7 @@ const markets = {
 };
 
 let selectedMarket = "GOLD";
+
 let monitorTimer = null;
 let monitorChatId = null;
 let monitorCount = 0;
@@ -41,16 +40,21 @@ let lastSignalKey = "";
 const MONITOR_INTERVAL = 60000;
 const MAX_MONITOR_CHECKS = 20;
 const TRADE_DURATION = "دقيقة واحدة";
+
 const MIN_ADX = 20;
+const MIN_SIGNAL_SCORE = 75;
+const MIN_SCORE_DIFFERENCE = 10;
 
 // =====================================
-// 2. جلب بيانات السوق
+// 2. جلب الشموع المكتملة
 // =====================================
 
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
-  if (!market) throw new Error("السوق غير موجود.");
+  if (!market) {
+    throw new Error("السوق غير موجود.");
+  }
 
   const response = await axios.get(
     `${API_URL}/time_series`,
@@ -58,7 +62,7 @@ async function getCandles(marketKey) {
       params: {
         symbol: market.symbol,
         interval: "1min",
-        outputsize: 70,
+        outputsize: 100,
         apikey: API_KEY,
         timezone: "UTC"
       },
@@ -67,7 +71,9 @@ async function getCandles(marketKey) {
   );
 
   if (response.data?.status === "error") {
-    throw new Error(response.data.message || "خطأ من Twelve Data.");
+    throw new Error(
+      response.data.message || "خطأ من Twelve Data."
+    );
   }
 
   if (!Array.isArray(response.data?.values)) {
@@ -88,13 +94,15 @@ async function getCandles(marketKey) {
       Number.isFinite(c.open) &&
       Number.isFinite(c.high) &&
       Number.isFinite(c.low) &&
-      Number.isFinite(c.close)
+      Number.isFinite(c.close) &&
+      c.high >= c.low
     )
     .reverse();
 
+  // حذف أحدث شمعة لأنها قد تكون غير مكتملة
   const completed = candles.slice(0, -1);
 
-  if (completed.length < 40) {
+  if (completed.length < 50) {
     throw new Error("عدد الشموع المكتملة غير كافٍ.");
   }
 
@@ -112,7 +120,8 @@ function calculateEMA(prices, period) {
 
   const multiplier = 2 / (period + 1);
 
-  let ema = prices.slice(0, period)
+  let ema = prices
+    .slice(0, period)
     .reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < prices.length; i++) {
@@ -166,7 +175,7 @@ function calculateRSI(prices, period = 14) {
 }
 
 // =====================================
-// 5. ADX
+// 5. ADX و DI
 // =====================================
 
 function calculateADX(candles, period = 14) {
@@ -201,30 +210,41 @@ function calculateADX(candles, period = 14) {
   }
 
   const dxValues = [];
+  let latestPlusDI = 0;
+  let latestMinusDI = 0;
 
   for (let i = period - 1; i < trValues.length; i++) {
-    const tr = trValues.slice(i - period + 1, i + 1)
+    const start = i - period + 1;
+
+    const tr = trValues
+      .slice(start, i + 1)
       .reduce((a, b) => a + b, 0);
 
-    const plus = plusDMValues.slice(i - period + 1, i + 1)
+    const plus = plusDMValues
+      .slice(start, i + 1)
       .reduce((a, b) => a + b, 0);
 
-    const minus = minusDMValues.slice(i - period + 1, i + 1)
+    const minus = minusDMValues
+      .slice(start, i + 1)
       .reduce((a, b) => a + b, 0);
 
     if (tr === 0) {
       dxValues.push(0);
+      latestPlusDI = 0;
+      latestMinusDI = 0;
       continue;
     }
 
-    const plusDI = 100 * plus / tr;
-    const minusDI = 100 * minus / tr;
-    const denominator = plusDI + minusDI;
+    latestPlusDI = 100 * plus / tr;
+    latestMinusDI = 100 * minus / tr;
+
+    const denominator = latestPlusDI + latestMinusDI;
 
     dxValues.push(
       denominator === 0
         ? 0
-        : 100 * Math.abs(plusDI - minusDI) / denominator
+        : 100 * Math.abs(latestPlusDI - latestMinusDI) /
+          denominator
     );
   }
 
@@ -234,8 +254,14 @@ function calculateADX(candles, period = 14) {
 
   const recent = dxValues.slice(-period);
 
-  return recent.reduce((a, b) => a + b, 0) /
-    recent.length;
+  const adx =
+    recent.reduce((a, b) => a + b, 0) / recent.length;
+
+  return {
+    adx,
+    plusDI: latestPlusDI,
+    minusDI: latestMinusDI
+  };
 }
 
 // =====================================
@@ -259,7 +285,8 @@ function calculateStochastic(
     rawK.push(
       highest === lowest
         ? 50
-        : ((candles[i].close - lowest) / (highest - lowest)) * 100
+        : ((candles[i].close - lowest) /
+            (highest - lowest)) * 100
     );
   }
 
@@ -283,13 +310,15 @@ function calculateStochastic(
     );
   }
 
-  if (!kValues.length || !dValues.length) {
+  if (kValues.length < 2 || dValues.length < 2) {
     throw new Error("بيانات Stochastic غير كافية.");
   }
 
   return {
     k: kValues[kValues.length - 1],
-    d: dValues[dValues.length - 1]
+    d: dValues[dValues.length - 1],
+    previousK: kValues[kValues.length - 2],
+    previousD: dValues[dValues.length - 2]
   };
 }
 
@@ -341,23 +370,23 @@ function calculateSupportResistance(candles, price) {
   for (let i = 2; i < data.length - 2; i++) {
     const c = data[i];
 
-    if (
+    const isSupport =
       c.low < data[i - 1].low &&
       c.low < data[i - 2].low &&
       c.low < data[i + 1].low &&
-      c.low < data[i + 2].low &&
-      c.low < price
-    ) {
-      supports.push(c.low);
-    }
+      c.low < data[i + 2].low;
 
-    if (
+    const isResistance =
       c.high > data[i - 1].high &&
       c.high > data[i - 2].high &&
       c.high > data[i + 1].high &&
-      c.high > data[i + 2].high &&
-      c.high > price
-    ) {
+      c.high > data[i + 2].high;
+
+    if (isSupport && c.low < price) {
+      supports.push(c.low);
+    }
+
+    if (isResistance && c.high > price) {
       resistances.push(c.high);
     }
   }
@@ -370,17 +399,25 @@ function calculateSupportResistance(candles, price) {
     ? Math.min(...resistances)
     : null;
 
+  const threshold = price * 0.001;
+
   return {
     support,
     resistance,
 
     nearSupport:
       support !== null &&
-      price - support <= price * 0.001,
+      price - support <= threshold,
 
     nearResistance:
       resistance !== null &&
-      resistance - price <= price * 0.001
+      resistance - price <= threshold,
+
+    supportDistance:
+      support === null ? null : price - support,
+
+    resistanceDistance:
+      resistance === null ? null : resistance - price
   };
 }
 
@@ -406,7 +443,8 @@ function checkVolatility(candles) {
   const previous = ranges.slice(-15, -1);
 
   const average = previous.length
-    ? previous.reduce((a, b) => a + b, 0) / previous.length
+    ? previous.reduce((a, b) => a + b, 0) /
+      previous.length
     : 0;
 
   return {
@@ -417,7 +455,133 @@ function checkVolatility(candles) {
 }
 
 // =====================================
-// 10. تحليل السوق
+// 10. محرك تقييم الإشارات من 100
+// =====================================
+
+function calculateSignalScores(data) {
+  let callScore = 0;
+  let putScore = 0;
+
+  const reasons = [];
+
+  const {
+    ema9,
+    ema21,
+    rsi,
+    adxData,
+    stochastic,
+    bollinger,
+    currentPrice,
+    latest,
+    sr
+  } = data;
+
+  // أ. اتجاه EMA: 25 نقطة
+  if (ema9 > ema21) {
+    callScore += 25;
+    reasons.push("اتجاه EMA صاعد");
+  } else if (ema9 < ema21) {
+    putScore += 25;
+    reasons.push("اتجاه EMA هابط");
+  }
+
+  // ب. RSI: 15 نقطة
+  if (rsi >= 52 && rsi <= 68) {
+    callScore += 15;
+    reasons.push("RSI يدعم الصعود");
+  } else if (rsi >= 32 && rsi <= 48) {
+    putScore += 15;
+    reasons.push("RSI يدعم الهبوط");
+  }
+
+  // ج. ADX مع اتجاه DI: 15 نقطة
+  if (adxData.adx >= MIN_ADX) {
+    if (adxData.plusDI > adxData.minusDI) {
+      callScore += 15;
+      reasons.push("ADX وDI يدعمان الاتجاه الصاعد");
+    } else if (adxData.minusDI > adxData.plusDI) {
+      putScore += 15;
+      reasons.push("ADX وDI يدعمان الاتجاه الهابط");
+    }
+  }
+
+  // د. Stochastic: 15 نقطة
+  const bullishCross =
+    stochastic.k > stochastic.d &&
+    stochastic.previousK <= stochastic.previousD;
+
+  const bearishCross =
+    stochastic.k < stochastic.d &&
+    stochastic.previousK >= stochastic.previousD;
+
+  if (
+    stochastic.k > stochastic.d &&
+    stochastic.k >= 20 &&
+    stochastic.k <= 80
+  ) {
+    callScore += 15;
+    reasons.push(
+      bullishCross
+        ? "تقاطع Stochastic صاعد"
+        : "Stochastic يدعم الصعود"
+    );
+  } else if (
+    stochastic.k < stochastic.d &&
+    stochastic.k >= 20 &&
+    stochastic.k <= 80
+  ) {
+    putScore += 15;
+    reasons.push(
+      bearishCross
+        ? "تقاطع Stochastic هابط"
+        : "Stochastic يدعم الهبوط"
+    );
+  }
+
+  // هـ. Bollinger: 10 نقاط
+  if (
+    currentPrice > bollinger.middle &&
+    currentPrice < bollinger.upper
+  ) {
+    callScore += 10;
+    reasons.push("السعر أعلى متوسط Bollinger");
+  } else if (
+    currentPrice < bollinger.middle &&
+    currentPrice > bollinger.lower
+  ) {
+    putScore += 10;
+    reasons.push("السعر أسفل متوسط Bollinger");
+  }
+
+  // و. تأكيد الشمعة: 10 نقاط
+  if (latest.close > latest.open) {
+    callScore += 10;
+    reasons.push("الشمعة المكتملة صاعدة");
+  } else if (latest.close < latest.open) {
+    putScore += 10;
+    reasons.push("الشمعة المكتملة هابطة");
+  }
+
+  // ز. الدعم والمقاومة: 10 نقاط
+  if (sr.nearSupport) {
+    callScore += 10;
+    reasons.push("السعر قريب من الدعم");
+  }
+
+  if (sr.nearResistance) {
+    putScore += 10;
+    reasons.push("السعر قريب من المقاومة");
+  }
+
+  return {
+    callScore,
+    putScore,
+    reasons
+  };
+}
+
+// =====================================
+// 11. تحليل السوق واتخاذ القرار
 // =====================================
 
 async function analyzeMarket(marketKey) {
@@ -431,105 +595,101 @@ async function analyzeMarket(marketKey) {
   const prices = candles.map(c => c.close);
 
   const currentPrice = prices[prices.length - 1];
+  const latest = candles[candles.length - 1];
 
   const ema9 = calculateEMA(prices, 9);
   const ema21 = calculateEMA(prices, 21);
-  const rsi = calculateRSI(prices);
-  const adx = calculateADX(candles);
+  const rsi = calculateRSI(prices, 14);
+  const adxData = calculateADX(candles, 14);
 
   const stochastic = calculateStochastic(candles);
-  const bollinger = calculateBollinger(prices);
+  const bollinger = calculateBollinger(prices, 20);
   const sr = calculateSupportResistance(candles, currentPrice);
   const volatility = checkVolatility(candles);
 
-  const latest = candles[candles.length - 1];
+  const scores = calculateSignalScores({
+    ema9,
+    ema21,
+    rsi,
+    adxData,
+    stochastic,
+    bollinger,
+    currentPrice,
+    latest,
+    sr
+  });
 
-  const bullishCandle = latest.close > latest.open;
-  const bearishCandle = latest.close < latest.open;
+  const {
+    callScore,
+    putScore,
+    reasons
+  } = scores;
 
-  const bullishTrend = ema9 > ema21;
-  const bearishTrend = ema9 < ema21;
-
-  const bullishMomentum =
-    stochastic.k > stochastic.d &&
-    stochastic.k < 80;
-
-  const bearishMomentum =
-    stochastic.k < stochastic.d &&
-    stochastic.k > 20;
-
-  const rsiBullish = rsi > 50 && rsi < 70;
-  const rsiBearish = rsi < 50 && rsi > 30;
-
-  let callScore = 0;
-  let putScore = 0;
-
-  if (bullishTrend) callScore += 2;
-  if (bearishTrend) putScore += 2;
-
-  if (rsiBullish) callScore++;
-  if (rsiBearish) putScore++;
-
-  if (bullishMomentum) callScore++;
-  if (bearishMomentum) putScore++;
-
-  if (bullishCandle) callScore++;
-  if (bearishCandle) putScore++;
-
-  if (currentPrice > bollinger.middle) callScore++;
-  if (currentPrice < bollinger.middle) putScore++;
-
-  if (sr.nearSupport) callScore++;
-  if (sr.nearResistance) putScore++;
+  const difference = Math.abs(callScore - putScore);
 
   let signal = "NO SIGNAL";
   let reason = "الشروط غير مكتملة.";
 
+  const strongestScore = Math.max(callScore, putScore);
+
   if (volatility.blocked) {
-    reason = "حركة سعرية غير طبيعية؛ تم إيقاف الإشارة.";
-  } else if (adx < MIN_ADX) {
+    reason = "تقلب غير طبيعي؛ تم منع الإشارة.";
+  } else if (adxData.adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
-  } else if (callScore >= 5 && callScore > putScore) {
+  } else if (difference < MIN_SCORE_DIFFERENCE) {
+    reason = "المؤشرات متعارضة أو متقاربة.";
+  } else if (strongestScore < 60) {
+    reason = "التقييم أقل من الحد الأدنى للمراقبة.";
+  } else if (strongestScore < MIN_SIGNAL_SCORE) {
+    reason = "الفرصة تحت المراقبة ولم تبلغ حد الإشارة.";
+  } else if (callScore > putScore) {
     if (sr.nearResistance) {
-      reason = "السعر قريب من المقاومة.";
+      reason = "تم منع CALL بسبب قرب المقاومة.";
     } else if (stochastic.k >= 80) {
-      reason = "تشبع شرائي؛ تم منع CALL.";
+      reason = "تم منع CALL بسبب التشبع الشرائي.";
+    } else if (rsi >= 70) {
+      reason = "تم منع CALL بسبب ارتفاع RSI.";
     } else {
       signal = "CALL";
-      reason = "توافق مؤشرات الاتجاه والزخم.";
+      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
     }
-  } else if (putScore >= 5 && putScore > callScore) {
+  } else if (putScore > callScore) {
     if (sr.nearSupport) {
-      reason = "السعر قريب من الدعم.";
+      reason = "تم منع PUT بسبب قرب الدعم.";
     } else if (stochastic.k <= 20) {
-      reason = "تشبع بيعي؛ تم منع PUT.";
+      reason = "تم منع PUT بسبب التشبع البيعي.";
+    } else if (rsi <= 30) {
+      reason = "تم منع PUT بسبب انخفاض RSI.";
     } else {
       signal = "PUT";
-      reason = "توافق مؤشرات الاتجاه والزخم.";
+      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
     }
   }
 
-  const confidence = Math.min(
-    95,
-    Math.round(Math.max(callScore, putScore) / 7 * 100)
-  );
+  const confidence = strongestScore;
 
   return {
     market,
+    marketKey,
     currentPrice,
     ema9,
     ema21,
     rsi,
-    adx,
+    adx: adxData.adx,
+    plusDI: adxData.plusDI,
+    minusDI: adxData.minusDI,
     stochastic,
     bollinger,
     sr,
     volatility,
     callScore,
     putScore,
+    difference,
     confidence,
     signal,
     reason,
+    reasons,
+    candleTime: latest.datetime,
     time: new Date().toLocaleString("ar-SA", {
       timeZone: "Asia/Riyadh"
     })
@@ -537,7 +697,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 11. تقرير التحليل
+// 12. تنسيق تقرير التحليل
 // =====================================
 
 function formatAnalysis(r) {
@@ -548,8 +708,21 @@ function formatAnalysis(r) {
         ? "🔴 PUT — هبوط"
         : "⚪ لا توجد إشارة";
 
-  const fmt = v =>
-    v === null ? "غير محدد" : Number(v).toFixed(5);
+  const fmt = value =>
+    value === null || value === undefined
+      ? "غير محدد"
+      : Number(value).toFixed(5);
+
+  const scoreStatus =
+    r.confidence >= MIN_SIGNAL_SCORE
+      ? "مؤهل للإشارة"
+      : r.confidence >= 60
+        ? "مراقبة"
+        : "ضعيف";
+
+  const reasonList = r.reasons.length
+    ? r.reasons.map(x => `• ${x}`).join("\n")
+    : "• لا توجد تأكيدات كافية";
 
   return `
 📊 SMART IQ SIGNALS 30
@@ -559,11 +732,16 @@ function formatAnalysis(r) {
 
 💰 السعر: ${r.currentPrice}
 
+📈 المؤشرات:
+
 EMA 9: ${r.ema9.toFixed(5)}
 EMA 21: ${r.ema21.toFixed(5)}
 
 RSI 14: ${r.rsi.toFixed(2)}
 ADX 14: ${r.adx.toFixed(2)}
+
++DI: ${r.plusDI.toFixed(2)}
+-DI: ${r.minusDI.toFixed(2)}
 
 Stochastic K: ${r.stochastic.k.toFixed(2)}
 Stochastic D: ${r.stochastic.d.toFixed(2)}
@@ -575,26 +753,36 @@ Bollinger Lower: ${fmt(r.bollinger.lower)}
 الدعم: ${fmt(r.sr.support)}
 المقاومة: ${fmt(r.sr.resistance)}
 
-قوة CALL: ${r.callScore}/7
-قوة PUT: ${r.putScore}/7
+━━━━━━━━━━━━━━━━
 
-التقييم الحسابي: ${r.confidence}%
+🧠 تقييم المحرك:
+
+قوة CALL: ${r.callScore}/100
+قوة PUT: ${r.putScore}/100
+
+التقييم الأعلى: ${r.confidence}/100
+الحالة: ${scoreStatus}
+
+━━━━━━━━━━━━━━━━
 
 ${signalText}
 
 ⏱ مدة الصفقة المقترحة: ${TRADE_DURATION}
 📊 فاصل البيانات: دقيقة واحدة
 
-السبب: ${r.reason}
+📋 أسباب التقييم:
+${reasonList}
+
+القرار: ${r.reason}
 
 🕒 ${r.time}
 
-⚠️ الإشارات تحليلية وليست ضماناً للربح.
+⚠️ التقييم ليس نسبة نجاح ولا ضماناً للربح.
 `;
 }
 
 // =====================================
-// 12. إرسال التحليل
+// 13. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -622,7 +810,7 @@ async function sendAnalysis(chatId) {
 }
 
 // =====================================
-// 13. أوامر Telegram
+// 14. أوامر Telegram
 // =====================================
 
 bot.on("message", msg => {
@@ -673,13 +861,18 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 الحالة: 🟢 متصل
 السوق: ${markets[selectedMarket].name}
 الرمز: ${markets[selectedMarket].symbol}
+
 المراقبة: ${monitorTimer ? "تعمل" : "متوقفة"}
+
 مدة الصفقة المقترحة: ${TRADE_DURATION}
+
+حد الإشارة: ${MIN_SIGNAL_SCORE}/100
+الحد الأدنى لـ ADX: ${MIN_ADX}
   `);
 });
 
 // =====================================
-// 14. قائمة الأسواق
+// 15. قائمة الأسواق
 // =====================================
 
 function getMarketsKeyboard() {
@@ -726,7 +919,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 15. اختيار السوق
+// 16. اختيار السوق
 // =====================================
 
 bot.on("callback_query", async query => {
@@ -761,7 +954,7 @@ bot.on("callback_query", async query => {
 });
 
 // =====================================
-// 16. بدء المراقبة
+// 17. بدء المراقبة
 // =====================================
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
@@ -791,13 +984,15 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     try {
       if (!destination) return;
 
-      const result = await analyzeMarket(selectedMarket);
+      const marketAtCheck = selectedMarket;
+      const result = await analyzeMarket(marketAtCheck);
 
       monitorCount++;
 
       if (result.signal !== "NO SIGNAL") {
+        // منع تكرار الإشارة على الشمعة نفسها
         const signalKey =
-          `${selectedMarket}_${result.signal}_${result.currentPrice}`;
+          `${marketAtCheck}_${result.signal}_${result.candleTime}`;
 
         if (signalKey !== lastSignalKey) {
           lastSignalKey = signalKey;
@@ -837,7 +1032,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 17. إيقاف المراقبة
+// 18. إيقاف المراقبة
 // =====================================
 
 bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
@@ -855,7 +1050,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 18. معالجة أخطاء Telegram
+// 19. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
@@ -874,11 +1069,14 @@ bot.getMe()
     );
   })
   .catch(error => {
-    console.error("Telegram connection failed:", error.message);
+    console.error(
+      "Telegram connection failed:",
+      error.message
+    );
   });
 
 // =====================================
-// 19. خادم Render
+// 20. خادم Render
 // =====================================
 
 const server = http.createServer((req, res) => {
