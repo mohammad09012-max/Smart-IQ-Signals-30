@@ -50,6 +50,10 @@ const MAX_ENTRY_DISTANCE_ATR = 0.5;
 const MIN_RETEST_BODY_ATR = 0.2;
 const MIN_RETEST_BODY_RATIO = 0.5;
 
+// يجب أن يحدث الاختراق خلال آخر 3 شموع مكتملة
+// قبل شمعة إعادة الاختبار.
+const MAX_RETEST_AGE_CANDLES = 3;
+
 const CALL_STOCH_MAX = 90;
 const CALL_RSI_MAX = 70;
 
@@ -515,6 +519,8 @@ function detectBreakoutRetest(candles, atr) {
     level: null,
     breakoutTime: null,
     retestTime: null,
+    ageCandles: null,
+    maxRetestAgeCandles: MAX_RETEST_AGE_CANDLES,
     distance: null,
     maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
     distanceAllowed: false,
@@ -525,7 +531,7 @@ function detectBreakoutRetest(candles, atr) {
     candleDirectionCorrect: false,
     candleBodyLargeEnough: false,
     candleBodyRatioEnough: false,
-    failureReason: "لم يتم العثور على إعادة اختبار."
+    failureReason: "لم يتم العثور على إعادة اختبار حديثة."
   });
 
   const result = {
@@ -553,13 +559,18 @@ function detectBreakoutRetest(candles, atr) {
     latest.close * 0.00005
   );
 
-  // المرشحات الخام قبل التحقق
   const rawCallCandidates = [];
   const rawPutCandidates = [];
 
+  // بداية البحث: آخر 3 شموع قبل شمعة إعادة الاختبار
+  const freshnessStart = Math.max(
+    recentStart,
+    n - 1 - MAX_RETEST_AGE_CANDLES
+  );
+
   // اختراق المقاومة صعوداً ثم إعادة اختبارها
   for (const level of structure.resistances) {
-    for (let j = recentStart; j < n - 1; j++) {
+    for (let j = freshnessStart; j < n - 1; j++) {
       const breakout = candles[j];
 
       if (breakout.close <= level + breakoutBuffer) continue;
@@ -587,6 +598,7 @@ function detectBreakoutRetest(candles, atr) {
         breakoutIndex: j,
         breakoutTime: breakout.datetime,
         retestTime: latest.datetime,
+        ageCandles: (n - 1) - j,
         distance,
         distanceAllowed,
         candleCheck
@@ -596,7 +608,7 @@ function detectBreakoutRetest(candles, atr) {
 
   // كسر الدعم هبوطاً ثم إعادة اختباره
   for (const level of structure.supports) {
-    for (let j = recentStart; j < n - 1; j++) {
+    for (let j = freshnessStart; j < n - 1; j++) {
       const breakout = candles[j];
 
       if (breakout.close >= level - breakoutBuffer) continue;
@@ -624,6 +636,7 @@ function detectBreakoutRetest(candles, atr) {
         breakoutIndex: j,
         breakoutTime: breakout.datetime,
         retestTime: latest.datetime,
+        ageCandles: (n - 1) - j,
         distance,
         distanceAllowed,
         candleCheck
@@ -631,12 +644,7 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
-  // =====================================
-  // التعديل الأساسي:
-  // لا نحتسب إلا المرشحين الذين اجتازوا
-  // المسافة واتجاه الشمعة وحجم الجسم ونسبته.
-  // =====================================
-
+  // المرشح الصالح يجب أن يجتاز المسافة والشمعة معاً
   function isValidCandidate(candidate) {
     return (
       candidate.distanceAllowed &&
@@ -647,11 +655,11 @@ function detectBreakoutRetest(candles, atr) {
   const validCallCandidates = rawCallCandidates.filter(isValidCandidate);
   const validPutCandidates = rawPutCandidates.filter(isValidCandidate);
 
-  // العدد يعكس المرشحين الصالحين فقط
+  // الأعداد تشمل المرشحين الصالحين فقط
   result.callCandidatesCount = validCallCandidates.length;
   result.putCandidatesCount = validPutCandidates.length;
 
-  // التعارض فقط عند وجود إعداد صالح في الاتجاهين
+  // التعارض فقط إذا وجد إعداد صالح في الاتجاهين
   result.conflict =
     validCallCandidates.length > 0 &&
     validPutCandidates.length > 0;
@@ -659,8 +667,8 @@ function detectBreakoutRetest(candles, atr) {
   function applyCandidate(target, rawCandidates, validCandidates, direction) {
     if (!rawCandidates.length) return;
 
-    // إذا وُجد مرشح صالح نختار أحدث مرشح صالح.
-    // إذا لم يوجد صالح نعرض أحدث محاولة فاشلة للتشخيص.
+    // نختار أحدث إعداد صالح إن وجد،
+    // وإلا نعرض أحدث محاولة فاشلة للتشخيص.
     const candidatesToUse =
       validCandidates.length > 0
         ? validCandidates
@@ -701,6 +709,8 @@ function detectBreakoutRetest(candles, atr) {
     target.level = chosen.level;
     target.breakoutTime = chosen.breakoutTime;
     target.retestTime = chosen.retestTime;
+    target.ageCandles = chosen.ageCandles;
+    target.maxRetestAgeCandles = MAX_RETEST_AGE_CANDLES;
     target.distance = chosen.distance;
     target.maxDistance = atr * MAX_ENTRY_DISTANCE_ATR;
     target.distanceAllowed = chosen.distanceAllowed;
@@ -715,12 +725,10 @@ function detectBreakoutRetest(candles, atr) {
     target.candleBodyRatioEnough = check.bodyRatioEnough;
 
     target.failureReason = confirmed
-      ? "اجتاز جميع فلاتر المسافة والشمعة."
+      ? "اجتاز جميع فلاتر المسافة والشمعة والحداثة."
       : failures.join("؛ ");
   }
 
-  // نعرض تفاصيل المحاولات الفاشلة أيضاً،
-  // لكن لا نحتسبها ضمن المرشحين ولا التعارض.
   applyCandidate(
     result.call,
     rawCallCandidates,
@@ -937,12 +945,12 @@ function calculateSignalScores(data) {
   // لا تُمنح نقاط الاختراق إلا للإعداد الصالح فعلاً
   if (breakoutRetest.call.confirmed) {
     callScore += 15;
-    reasons.push("اختراق المقاومة وإعادة اختبارها اجتازا الفلاتر الجديدة");
+    reasons.push("اختراق المقاومة وإعادة اختبارها اجتازا الفلاتر");
   }
 
   if (breakoutRetest.put.confirmed) {
     putScore += 15;
-    reasons.push("كسر الدعم وإعادة اختباره اجتازا الفلاتر الجديدة");
+    reasons.push("كسر الدعم وإعادة اختباره اجتازا الفلاتر");
   }
 
   return { callScore, putScore, reasons };
@@ -1004,7 +1012,9 @@ function buildRejectionDiagnostics(data) {
   }
 
   if (!breakoutRetest.call.setupFound) {
-    callIssues.push("لم يتم العثور على اختراق مقاومة وإعادة اختبار.");
+    callIssues.push(
+      `لم يتم العثور على اختراق مقاومة وإعادة اختبار حديثة خلال ${MAX_RETEST_AGE_CANDLES} شموع.`
+    );
   } else if (!breakoutRetest.call.confirmed) {
     callIssues.push(
       `إعداد CALL لم يجتز الفلاتر: ${breakoutRetest.call.failureReason}`
@@ -1024,7 +1034,9 @@ function buildRejectionDiagnostics(data) {
   }
 
   if (!breakoutRetest.put.setupFound) {
-    putIssues.push("لم يتم العثور على كسر دعم وإعادة اختبار.");
+    putIssues.push(
+      `لم يتم العثور على كسر دعم وإعادة اختبار حديثة خلال ${MAX_RETEST_AGE_CANDLES} شموع.`
+    );
   } else if (!breakoutRetest.put.confirmed) {
     putIssues.push(
       `إعداد PUT لم يجتز الفلاتر: ${breakoutRetest.put.failureReason}`
@@ -1125,7 +1137,7 @@ async function analyzeMarket(marketKey) {
     } else if (!breakoutRetest.call.confirmed) {
       reason = breakoutRetest.call.setupFound
         ? breakoutRetest.call.failureReason
-        : "انتظار اختراق المقاومة وإعادة اختبارها.";
+        : "انتظار اختراق مقاومة وإعادة اختبار حديثة.";
 
     } else {
       signal = "CALL";
@@ -1142,7 +1154,7 @@ async function analyzeMarket(marketKey) {
     } else if (!breakoutRetest.put.confirmed) {
       reason = breakoutRetest.put.setupFound
         ? breakoutRetest.put.failureReason
-        : "انتظار كسر الدعم وإعادة اختباره.";
+        : "انتظار كسر دعم وإعادة اختبار حديثة.";
 
     } else {
       signal = "PUT";
@@ -1231,13 +1243,13 @@ function formatAnalysis(r) {
     ? `مؤكد عند ${fmt(call.level)}`
     : call.setupFound
       ? `إعادة الاختبار لم تجتز الفلاتر: ${call.failureReason}`
-      : "لم يتأكد";
+      : "لم يتم العثور على إعادة اختبار حديثة";
 
   const putStatus = put.confirmed
     ? `مؤكد عند ${fmt(put.level)}`
     : put.setupFound
       ? `إعادة الاختبار لم تجتز الفلاتر: ${put.failureReason}`
-      : "لم يتأكد";
+      : "لم يتم العثور على إعادة اختبار حديثة";
 
   function candleDiagnostics(setup) {
     if (!setup.setupFound) return "لا يوجد إعداد لإعادة الاختبار.";
@@ -1258,65 +1270,56 @@ ${setup.candleStrong ? "اجتازت جميع الشروط" : "لم تجتز ج�
 `;
   }
 
-  const breakoutDetails = `
-مستوى اختراق المقاومة:
-${call.setupFound ? fmt(call.level) : "لا يوجد تأكيد"}
+  function setupDetails(setup, label) {
+    return `
+${label}:
+${setup.setupFound ? fmt(setup.level) : "لا يوجد إعداد"}
 
-وقت الاختراق:
-${call.breakoutTime || "غير متوفر"}
+وقت الاختراق أو الكسر:
+${setup.breakoutTime || "غير متوفر"}
 
 وقت إعادة الاختبار:
-${call.retestTime || "غير متوفر"}
+${setup.retestTime || "غير متوفر"}
 
-المسافة عن مستوى الاختراق:
-${call.distance === null ? "غير متوفر" : fmt(call.distance)}
+عمر الإعداد:
+${setup.ageCandles === null
+  ? "غير متوفر"
+  : `${setup.ageCandles} شمعة`}
+
+أقصى عمر مسموح:
+${MAX_RETEST_AGE_CANDLES} شموع
+
+المسافة عن المستوى:
+${setup.distance === null ? "غير متوفر" : fmt(setup.distance)}
 
 الحد الأقصى للمسافة:
-${fmt(call.maxDistance)}
+${fmt(setup.maxDistance)}
 
 فلتر المسافة:
-${call.setupFound
-  ? call.distanceAllowed ? "اجتاز الفلتر" : "لم يجتز الفلتر"
+${setup.setupFound
+  ? setup.distanceAllowed ? "اجتاز الفلتر" : "لم يجتز الفلتر"
   : "لا يوجد إعداد"}
 
 قوة جسم الشمعة:
-${call.candleBody === null ? "غير متوفر" : fmt(call.candleBody)}
+${setup.candleBody === null ? "غير متوفر" : fmt(setup.candleBody)}
 
-${candleDiagnostics(call)}
+${candleDiagnostics(setup)}
+`;
+  }
+
+  const breakoutDetails = `
+${setupDetails(call, "مستوى اختراق المقاومة")}
 
 ━━━━━━━━━━━━━━━━
 
-مستوى كسر الدعم:
-${put.setupFound ? fmt(put.level) : "لا يوجد تأكيد"}
-
-وقت الكسر:
-${put.breakoutTime || "غير متوفر"}
-
-وقت إعادة الاختبار:
-${put.retestTime || "غير متوفر"}
-
-المسافة عن مستوى الكسر:
-${put.distance === null ? "غير متوفر" : fmt(put.distance)}
-
-الحد الأقصى للمسافة:
-${fmt(put.maxDistance)}
-
-فلتر المسافة:
-${put.setupFound
-  ? put.distanceAllowed ? "اجتاز الفلتر" : "لم يجتز الفلتر"
-  : "لا يوجد إعداد"}
-
-قوة جسم الشمعة:
-${put.candleBody === null ? "غير متوفر" : fmt(put.candleBody)}
-
-${candleDiagnostics(put)}
+${setupDetails(put, "مستوى كسر الدعم")}
 
 ━━━━━━━━━━━━━━━━
 
 عدد مرشحي CALL الصالحين: ${r.breakoutRetest.callCandidatesCount}
 عدد مرشحي PUT الصالحين: ${r.breakoutRetest.putCandidatesCount}
 
-ملاحظة: الأعداد أعلاه لا تشمل المحاولات التي فشلت في فلاتر المسافة أو الشمعة.
+ملاحظة: الأعداد لا تشمل المحاولات التي فشلت في فلاتر المسافة أو الشمعة.
 
 حالة التعارض:
 ${r.breakoutRetest.conflict
@@ -1395,7 +1398,7 @@ ${breakoutDetails}
 
 ━━━━━━━━━━━━━━━━
 
-🛡️ الفلاتر الجديدة:
+🛡️ الفلاتر:
 
 أقصى مسافة للدخول:
 ${MAX_ENTRY_DISTANCE_ATR} ATR
@@ -1405,6 +1408,15 @@ ${(MIN_RETEST_BODY_RATIO * 100).toFixed(0)}% من طول الشمعة على ا�
 
 الحد الأدنى لجسم الشمعة:
 ${MIN_RETEST_BODY_ATR} ATR
+
+حداثة إعادة الاختبار:
+خلال ${MAX_RETEST_AGE_CANDLES} شموع مكتملة كحد أقصى
+
+فلتر النطاق:
+${RANGE_ATR_MULTIPLIER} ATR
+
+فلتر ADX:
+${MIN_ADX} كحد أدنى
 
 فلتر التشبع الشرائي:
 Stochastic أقل من ${CALL_STOCH_MAX} و RSI أقل من ${CALL_RSI_MAX}
@@ -1674,6 +1686,7 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ مصدر موحد لمستويات Pivot
 ✅ اختراق بعد إغلاق شمعة مكتملة
 ✅ إعادة اختبار في آخر شمعة مكتملة
+✅ حداثة الاختراق خلال ${MAX_RETEST_AGE_CANDLES} شموع
 ✅ عرض مستوى الاختراق الفعلي
 ✅ احتساب المرشحين الصالحين فقط
 ✅ منع التعارض الوهمي بين المرشحين
