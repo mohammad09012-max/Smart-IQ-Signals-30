@@ -30,7 +30,6 @@ const markets = {
 };
 
 let selectedMarket = "GOLD";
-
 let monitorTimer = null;
 let monitorChatId = null;
 let monitorCount = 0;
@@ -45,6 +44,9 @@ const MIN_ADX = 16;
 const MIN_SIGNAL_SCORE = 65;
 const MIN_SCORE_DIFFERENCE = 5;
 
+// فلتر نطاق الدعم والمقاومة
+const RANGE_ATR_MULTIPLIER = 1.2;
+
 // =====================================
 // 2. جلب الشموع المكتملة
 // =====================================
@@ -52,9 +54,7 @@ const MIN_SCORE_DIFFERENCE = 5;
 async function getCandles(marketKey) {
   const market = markets[marketKey];
 
-  if (!market) {
-    throw new Error("السوق غير موجود.");
-  }
+  if (!market) throw new Error("السوق غير موجود.");
 
   const response = await axios.get(
     `${API_URL}/time_series`,
@@ -82,7 +82,6 @@ async function getCandles(marketKey) {
     );
   }
 
-  // ترتيب الشموع زمنياً من الأقدم إلى الأحدث
   const candles = response.data.values
     .map(item => ({
       datetime: item.datetime,
@@ -127,9 +126,9 @@ function calculateEMA(prices, period) {
 
   const multiplier = 2 / (period + 1);
 
-  let ema = prices
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0) / period;
+  let ema =
+    prices.slice(0, period).reduce((a, b) => a + b, 0) /
+    period;
 
   for (let i = period; i < prices.length; i++) {
     ema = (prices[i] - ema) * multiplier + ema;
@@ -152,7 +151,6 @@ function calculateRSI(prices, period = 14) {
 
   for (let i = 1; i <= period; i++) {
     const change = prices[i] - prices[i - 1];
-
     gains += Math.max(change, 0);
     losses += Math.max(-change, 0);
   }
@@ -177,12 +175,11 @@ function calculateRSI(prices, period = 14) {
   }
 
   const rs = avgGain / avgLoss;
-
   return 100 - 100 / (1 + rs);
 }
 
 // =====================================
-// 5. ADX و DI بطريقة Wilder القياسية
+// 5. ADX و DI بطريقة Wilder
 // =====================================
 
 function calculateADX(candles, period = 14) {
@@ -201,25 +198,19 @@ function calculateADX(candles, period = 14) {
     const upMove = current.high - previous.high;
     const downMove = previous.low - current.low;
 
-    const plusDM =
-      upMove > downMove && upMove > 0
-        ? upMove
-        : 0;
+    plusDMValues.push(
+      upMove > downMove && upMove > 0 ? upMove : 0
+    );
 
-    const minusDM =
-      downMove > upMove && downMove > 0
-        ? downMove
-        : 0;
+    minusDMValues.push(
+      downMove > upMove && downMove > 0 ? downMove : 0
+    );
 
-    const tr = Math.max(
+    trValues.push(Math.max(
       current.high - current.low,
       Math.abs(current.high - previous.close),
       Math.abs(current.low - previous.close)
-    );
-
-    trValues.push(tr);
-    plusDMValues.push(plusDM);
-    minusDMValues.push(minusDM);
+    ));
   }
 
   let smoothTR = trValues
@@ -238,23 +229,16 @@ function calculateADX(candles, period = 14) {
 
   function getDX() {
     if (smoothTR === 0) {
-      return {
-        dx: 0,
-        plusDI: 0,
-        minusDI: 0
-      };
+      return { dx: 0, plusDI: 0, minusDI: 0 };
     }
 
     const plusDI = 100 * smoothPlusDM / smoothTR;
     const minusDI = 100 * smoothMinusDM / smoothTR;
-
     const denominator = plusDI + minusDI;
 
-    const dx =
-      denominator === 0
-        ? 0
-        : 100 * Math.abs(plusDI - minusDI) /
-          denominator;
+    const dx = denominator === 0
+      ? 0
+      : 100 * Math.abs(plusDI - minusDI) / denominator;
 
     return { dx, plusDI, minusDI };
   }
@@ -266,20 +250,14 @@ function calculateADX(candles, period = 14) {
       smoothTR - smoothTR / period + trValues[i];
 
     smoothPlusDM =
-      smoothPlusDM -
-      smoothPlusDM / period +
+      smoothPlusDM - smoothPlusDM / period +
       plusDMValues[i];
 
     smoothMinusDM =
-      smoothMinusDM -
-      smoothMinusDM / period +
+      smoothMinusDM - smoothMinusDM / period +
       minusDMValues[i];
 
     dxValues.push(getDX().dx);
-  }
-
-  if (dxValues.length < period) {
-    throw new Error("بيانات ADX غير كافية.");
   }
 
   let adx = dxValues
@@ -287,9 +265,7 @@ function calculateADX(candles, period = 14) {
     .reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < dxValues.length; i++) {
-    adx =
-      (adx * (period - 1) + dxValues[i]) /
-      period;
+    adx = (adx * (period - 1) + dxValues[i]) / period;
   }
 
   const latest = getDX();
@@ -315,7 +291,6 @@ function calculateStochastic(
 
   for (let i = period - 1; i < candles.length; i++) {
     const window = candles.slice(i - period + 1, i + 1);
-
     const highest = Math.max(...window.map(c => c.high));
     const lowest = Math.min(...window.map(c => c.low));
 
@@ -331,7 +306,6 @@ function calculateStochastic(
 
   for (let i = smoothK - 1; i < rawK.length; i++) {
     const values = rawK.slice(i - smoothK + 1, i + 1);
-
     kValues.push(
       values.reduce((a, b) => a + b, 0) / smoothK
     );
@@ -341,7 +315,6 @@ function calculateStochastic(
 
   for (let i = smoothD - 1; i < kValues.length; i++) {
     const values = kValues.slice(i - smoothD + 1, i + 1);
-
     dValues.push(
       values.reduce((a, b) => a + b, 0) / smoothD
     );
@@ -406,72 +379,66 @@ function calculateATR(candles, period = 14) {
   const ranges = [];
 
   for (let i = 1; i < candles.length; i++) {
-    const current = candles[i];
-    const previous = candles[i - 1];
+    const c = candles[i];
+    const p = candles[i - 1];
 
     ranges.push(Math.max(
-      current.high - current.low,
-      Math.abs(current.high - previous.close),
-      Math.abs(current.low - previous.close)
+      c.high - c.low,
+      Math.abs(c.high - p.close),
+      Math.abs(c.low - p.close)
     ));
   }
 
   let atr =
-    ranges.slice(0, period)
-      .reduce((a, b) => a + b, 0) / period;
+    ranges.slice(0, period).reduce((a, b) => a + b, 0) /
+    period;
 
   for (let i = period; i < ranges.length; i++) {
-    atr =
-      (atr * (period - 1) + ranges[i]) /
-      period;
+    atr = (atr * (period - 1) + ranges[i]) / period;
   }
 
   return atr;
 }
 
 // =====================================
-// 9. الدعم والمقاومة
+// 9. استخراج الدعم والمقاومة
 // =====================================
 
-function calculateSupportResistance(
-  candles,
-  price,
-  atr
-) {
-  const data = candles.slice(0, -2);
-
+function extractPivotLevels(candles) {
   const supports = [];
   const resistances = [];
 
-  for (let i = 2; i < data.length - 2; i++) {
-    const c = data[i];
+  for (let i = 2; i < candles.length - 2; i++) {
+    const c = candles[i];
 
     const isSupport =
-      c.low < data[i - 1].low &&
-      c.low < data[i - 2].low &&
-      c.low < data[i + 1].low &&
-      c.low < data[i + 2].low;
+      c.low < candles[i - 1].low &&
+      c.low < candles[i - 2].low &&
+      c.low < candles[i + 1].low &&
+      c.low < candles[i + 2].low;
 
     const isResistance =
-      c.high > data[i - 1].high &&
-      c.high > data[i - 2].high &&
-      c.high > data[i + 1].high &&
-      c.high > data[i + 2].high;
+      c.high > candles[i - 1].high &&
+      c.high > candles[i - 2].high &&
+      c.high > candles[i + 1].high &&
+      c.high > candles[i + 2].high;
 
     if (isSupport) supports.push(c.low);
     if (isResistance) resistances.push(c.high);
   }
 
-  const below = supports.filter(level => level < price);
-  const above = resistances.filter(level => level > price);
+  return { supports, resistances };
+}
 
-  const support = below.length
-    ? Math.max(...below)
-    : null;
+function calculateSupportResistance(candles, price, atr) {
+  const historical = candles.slice(0, -2);
+  const levels = extractPivotLevels(historical);
 
-  const resistance = above.length
-    ? Math.min(...above)
-    : null;
+  const below = levels.supports.filter(x => x < price);
+  const above = levels.resistances.filter(x => x > price);
+
+  const support = below.length ? Math.max(...below) : null;
+  const resistance = above.length ? Math.min(...above) : null;
 
   const threshold = Math.max(
     atr * 0.35,
@@ -484,12 +451,27 @@ function calculateSupportResistance(
   const resistanceDistance =
     resistance === null ? null : resistance - price;
 
+  const rangeWidth =
+    support !== null && resistance !== null
+      ? resistance - support
+      : null;
+
+  // نطاق ضيق مقارنة بالتذبذب
+  const tightRange =
+    rangeWidth !== null &&
+    rangeWidth > 0 &&
+    rangeWidth <= atr * RANGE_ATR_MULTIPLIER;
+
   return {
     support,
     resistance,
-    supports,
-    resistances,
+    supports: levels.supports,
+    resistances: levels.resistances,
     threshold,
+    supportDistance,
+    resistanceDistance,
+    rangeWidth,
+    tightRange,
 
     nearSupport:
       supportDistance !== null &&
@@ -499,130 +481,169 @@ function calculateSupportResistance(
     nearResistance:
       resistanceDistance !== null &&
       resistanceDistance >= 0 &&
-      resistanceDistance <= threshold,
-
-    supportDistance,
-    resistanceDistance
+      resistanceDistance <= threshold
   };
 }
 
 // =====================================
-// 10. كشف كسر الدعم والمقاومة
-//     وإعادة الاختبار
+// 10. اختراق وإعادة اختبار صارمان
 // =====================================
 
-function detectBreakoutRetest(candles, sr, atr) {
-  const callResult = {
-    confirmed: false,
-    level: null,
-    breakoutTime: null,
-    retestTime: null
-  };
-
-  const putResult = {
-    confirmed: false,
-    level: null,
-    breakoutTime: null,
-    retestTime: null
+function detectBreakoutRetest(candles, atr) {
+  const result = {
+    call: {
+      confirmed: false,
+      level: null,
+      breakoutTime: null,
+      retestTime: null
+    },
+    put: {
+      confirmed: false,
+      level: null,
+      breakoutTime: null,
+      retestTime: null
+    },
+    conflict: false
   };
 
   const n = candles.length;
 
-  if (n < 20) {
-    return {
-      call: callResult,
-      put: putResult
-    };
-  }
+  if (n < 30) return result;
 
-  const recentStart = Math.max(2, n - 9);
+  // آخر شمعة مكتملة هي شمعة إعادة الاختبار.
+  const latest = candles[n - 1];
+
+  // نافذة البحث عن الاختراق السابق.
+  const recentStart = Math.max(10, n - 9);
+
+  // المستويات مستخرجة من بيانات تسبق نافذة الاختراق.
+  const historical = candles.slice(0, recentStart);
+  const levels = extractPivotLevels(historical);
 
   const breakoutBuffer = Math.max(
     atr * 0.08,
-    candles[n - 1].close * 0.00002
+    latest.close * 0.00002
   );
 
   const retestTolerance = Math.max(
     atr * 0.25,
-    candles[n - 1].close * 0.00005
+    latest.close * 0.00005
   );
 
-  // اختراق المقاومة ثم إعادة اختبارها
-  for (const level of sr.resistances) {
-    for (let j = recentStart; j < n - 1; j++) {
-      const breakout = candles[j];
+  const callCandidates = [];
+  const putCandidates = [];
 
-      if (breakout.close <= level + breakoutBuffer) {
-        continue;
-      }
+  // -------------------------------------
+  // CALL: اختراق المقاومة وإعادة اختبارها
+  // -------------------------------------
 
-      for (let k = j + 1; k < n; k++) {
-        const retest = candles[k];
+  if (latest.close > latest.open) {
+    for (const level of levels.resistances) {
+      for (let j = recentStart; j < n - 1; j++) {
+        const breakout = candles[j];
 
-        const touched =
-          retest.low <= level + retestTolerance;
+        // يجب أن تغلق شمعة الاختراق فوق المستوى.
+        if (breakout.close <= level + breakoutBuffer) {
+          continue;
+        }
 
-        const heldAbove =
-          retest.close > level;
+        // يجب أن تبقى الشموع اللاحقة فوق المستوى.
+        const heldAbove = candles
+          .slice(j + 1, n - 1)
+          .every(c => c.close > level);
 
-        const bullish =
-          retest.close > retest.open;
+        if (!heldAbove) continue;
 
-        if (touched && heldAbove && bullish) {
-          if (
-            !callResult.confirmed ||
-            level > callResult.level
-          ) {
-            callResult.confirmed = true;
-            callResult.level = level;
-            callResult.breakoutTime = breakout.datetime;
-            callResult.retestTime = retest.datetime;
-          }
+        // آخر شمعة يجب أن تلمس المستوى وتغلق فوقه.
+        const touched = latest.low <= level + retestTolerance;
+        const closedAbove = latest.close > level;
+
+        if (touched && closedAbove) {
+          callCandidates.push({
+            level,
+            breakoutIndex: j,
+            breakoutTime: breakout.datetime,
+            retestTime: latest.datetime
+          });
         }
       }
     }
   }
 
-  // كسر الدعم ثم إعادة اختباره
-  for (const level of sr.supports) {
-    for (let j = recentStart; j < n - 1; j++) {
-      const breakout = candles[j];
+  // -------------------------------------
+  // PUT: كسر الدعم وإعادة اختباره
+  // -------------------------------------
 
-      if (breakout.close >= level - breakoutBuffer) {
-        continue;
-      }
+  if (latest.close < latest.open) {
+    for (const level of levels.supports) {
+      for (let j = recentStart; j < n - 1; j++) {
+        const breakout = candles[j];
 
-      for (let k = j + 1; k < n; k++) {
-        const retest = candles[k];
+        // يجب أن تغلق شمعة الكسر تحت المستوى.
+        if (breakout.close >= level - breakoutBuffer) {
+          continue;
+        }
 
-        const touched =
-          retest.high >= level - retestTolerance;
+        // يجب أن تبقى الشموع اللاحقة تحت المستوى.
+        const heldBelow = candles
+          .slice(j + 1, n - 1)
+          .every(c => c.close < level);
 
-        const heldBelow =
-          retest.close < level;
+        if (!heldBelow) continue;
 
-        const bearish =
-          retest.close < retest.open;
+        // آخر شمعة تلمس المستوى وتغلق تحته.
+        const touched = latest.high >= level - retestTolerance;
+        const closedBelow = latest.close < level;
 
-        if (touched && heldBelow && bearish) {
-          if (
-            !putResult.confirmed ||
-            level < putResult.level
-          ) {
-            putResult.confirmed = true;
-            putResult.level = level;
-            putResult.breakoutTime = breakout.datetime;
-            putResult.retestTime = retest.datetime;
-          }
+        if (touched && closedBelow) {
+          putCandidates.push({
+            level,
+            breakoutIndex: j,
+            breakoutTime: breakout.datetime,
+            retestTime: latest.datetime
+          });
         }
       }
     }
   }
 
-  return {
-    call: callResult,
-    put: putResult
-  };
+  // اختيار أحدث تأكيد فقط.
+  if (callCandidates.length && putCandidates.length) {
+    result.conflict = true;
+    return result;
+  }
+
+  if (callCandidates.length) {
+    callCandidates.sort(
+      (a, b) => b.breakoutIndex - a.breakoutIndex
+    );
+
+    const chosen = callCandidates[0];
+
+    result.call = {
+      confirmed: true,
+      level: chosen.level,
+      breakoutTime: chosen.breakoutTime,
+      retestTime: chosen.retestTime
+    };
+  }
+
+  if (putCandidates.length) {
+    putCandidates.sort(
+      (a, b) => b.breakoutIndex - a.breakoutIndex
+    );
+
+    const chosen = putCandidates[0];
+
+    result.put = {
+      confirmed: true,
+      level: chosen.level,
+      breakoutTime: chosen.breakoutTime,
+      retestTime: chosen.retestTime
+    };
+  }
+
+  return result;
 }
 
 // =====================================
@@ -659,19 +680,11 @@ function checkVolatility(candles) {
 }
 
 // =====================================
-// 12. الاتجاه الأكبر EMA 50 / EMA 200
+// 12. الاتجاه الأكبر EMA 50/200
 // =====================================
 
-function calculateHigherTrend(
-  prices,
-  ema50,
-  ema200,
-  currentPrice
-) {
-  if (
-    ema50 > ema200 &&
-    currentPrice > ema50
-  ) {
+function calculateHigherTrend(ema50, ema200, currentPrice) {
+  if (ema50 > ema200 && currentPrice > ema50) {
     return {
       direction: "BULLISH",
       label: "صاعد",
@@ -680,10 +693,7 @@ function calculateHigherTrend(
     };
   }
 
-  if (
-    ema50 < ema200 &&
-    currentPrice < ema50
-  ) {
+  if (ema50 < ema200 && currentPrice < ema50) {
     return {
       direction: "BEARISH",
       label: "هابط",
@@ -701,13 +711,12 @@ function calculateHigherTrend(
 }
 
 // =====================================
-// 13. محرك تقييم الإشارات من 100
+// 13. تقييم الإشارات
 // =====================================
 
 function calculateSignalScores(data) {
   let callScore = 0;
   let putScore = 0;
-
   const reasons = [];
 
   const {
@@ -723,25 +732,22 @@ function calculateSignalScores(data) {
     breakoutRetest
   } = data;
 
-  // أ. اتجاه EMA 9/21: 20 نقطة
   if (ema9 > ema21) {
     callScore += 20;
     reasons.push("EMA 9 أعلى من EMA 21: اتجاه صاعد");
   } else if (ema9 < ema21) {
     putScore += 20;
-    reasons.push("EMA 9 أسفل EMA 21: اتجاه هابط");
+    reasons.push("EMA 9 أسفل من EMA 21: اتجاه هابط");
   }
 
-  // ب. RSI: 10 نقاط
-  if (rsi >= 50 && rsi <= 70) {
+  if (rsi > 50 && rsi <= 70) {
     callScore += 10;
     reasons.push("RSI يدعم الصعود");
-  } else if (rsi >= 30 && rsi <= 50) {
+  } else if (rsi >= 30 && rsi < 50) {
     putScore += 10;
     reasons.push("RSI يدعم الهبوط");
   }
 
-  // ج. ADX وDI: 15 نقطة
   if (adxData.adx >= MIN_ADX) {
     if (adxData.plusDI > adxData.minusDI) {
       callScore += 15;
@@ -752,7 +758,6 @@ function calculateSignalScores(data) {
     }
   }
 
-  // د. Stochastic: 10 نقاط
   if (
     stochastic.k > stochastic.d &&
     stochastic.k >= 10 &&
@@ -769,7 +774,6 @@ function calculateSignalScores(data) {
     reasons.push("Stochastic يدعم الهبوط");
   }
 
-  // هـ. Bollinger: 10 نقاط
   if (
     currentPrice > bollinger.middle &&
     currentPrice < bollinger.upper
@@ -784,7 +788,6 @@ function calculateSignalScores(data) {
     reasons.push("السعر أسفل متوسط Bollinger");
   }
 
-  // و. تأكيد الشمعة: 10 نقاط
   if (latest.close > latest.open) {
     callScore += 10;
     reasons.push("الشمعة المكتملة صاعدة");
@@ -793,7 +796,6 @@ function calculateSignalScores(data) {
     reasons.push("الشمعة المكتملة هابطة");
   }
 
-  // ز. الاتجاه الأكبر: 10 نقاط
   if (higherTrend.callAligned) {
     callScore += 10;
     reasons.push("EMA 50/200 يؤكد الاتجاه الصاعد");
@@ -802,34 +804,27 @@ function calculateSignalScores(data) {
     reasons.push("EMA 50/200 يؤكد الاتجاه الهابط");
   }
 
-  // ح. كسر المستوى وإعادة اختباره: 15 نقطة
   if (breakoutRetest.call.confirmed) {
     callScore += 15;
-    reasons.push("اختراق المقاومة وإعادة اختبار ناجحة");
+    reasons.push("اختراق المقاومة وإعادة اختبارها مؤكد");
   }
 
   if (breakoutRetest.put.confirmed) {
     putScore += 15;
-    reasons.push("كسر الدعم وإعادة اختبار ناجحة");
+    reasons.push("كسر الدعم وإعادة اختباره مؤكد");
   }
 
-  return {
-    callScore,
-    putScore,
-    reasons
-  };
+  return { callScore, putScore, reasons };
 }
 
 // =====================================
-// 14. تحليل السوق واتخاذ القرار
+// 14. تحليل السوق
 // =====================================
 
 async function analyzeMarket(marketKey) {
   const market = markets[marketKey];
 
-  if (!market) {
-    throw new Error("السوق غير موجود.");
-  }
+  if (!market) throw new Error("السوق غير موجود.");
 
   const candles = await getCandles(marketKey);
   const prices = candles.map(c => c.close);
@@ -844,7 +839,6 @@ async function analyzeMarket(marketKey) {
 
   const rsi = calculateRSI(prices, 14);
   const adxData = calculateADX(candles, 14);
-
   const stochastic = calculateStochastic(candles);
   const bollinger = calculateBollinger(prices, 20);
   const atr = calculateATR(candles, 14);
@@ -856,7 +850,6 @@ async function analyzeMarket(marketKey) {
   );
 
   const higherTrend = calculateHigherTrend(
-    prices,
     ema50,
     ema200,
     currentPrice
@@ -864,7 +857,6 @@ async function analyzeMarket(marketKey) {
 
   const breakoutRetest = detectBreakoutRetest(
     candles,
-    sr,
     atr
   );
 
@@ -883,27 +875,26 @@ async function analyzeMarket(marketKey) {
     breakoutRetest
   });
 
-  const {
-    callScore,
-    putScore,
-    reasons
-  } = scores;
-
+  const { callScore, putScore, reasons } = scores;
   const difference = Math.abs(callScore - putScore);
+  const strongestScore = Math.max(callScore, putScore);
 
   let signal = "NO SIGNAL";
   let reason = "الشروط غير مكتملة.";
 
-  const strongestScore = Math.max(callScore, putScore);
+  // لا نقبل تأكيدين متعارضين
+  if (breakoutRetest.conflict) {
+    reason = "تعارض في تأكيد الاختراق؛ تم منع الإشارة.";
 
-  if (volatility.blocked) {
+  } else if (volatility.blocked) {
     reason = "تقلب غير طبيعي؛ تم منع الإشارة.";
 
   } else if (adxData.adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
 
-  } else if (sr.nearSupport && sr.nearResistance) {
-    reason = "السعر محصور بين دعم ومقاومة قريبين.";
+  } else if (sr.tightRange) {
+    reason =
+      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR؛ انتظار خروج السعر.";
 
   } else if (difference < MIN_SCORE_DIFFERENCE) {
     reason = "المؤشرات متعارضة أو متقاربة.";
@@ -912,47 +903,33 @@ async function analyzeMarket(marketKey) {
     reason = "التقييم أقل من الحد الأدنى للإشارة.";
 
   } else if (callScore > putScore) {
-
     if (!higherTrend.callAligned) {
       reason = "تم منع CALL: الاتجاه الأكبر لا يؤكد الصعود.";
 
     } else if (!breakoutRetest.call.confirmed) {
       reason = "انتظار اختراق المقاومة وإعادة اختبارها.";
 
-    } else if (
-      sr.nearResistance &&
-      !breakoutRetest.call.confirmed
-    ) {
-      reason = "تم منع CALL بسبب قرب المقاومة.";
-
     } else if (stochastic.k >= 95 || rsi >= 75) {
       reason = "تشبع شرائي شديد؛ تم منع CALL.";
 
     } else {
       signal = "CALL";
-      reason = "اختراق المقاومة وإعادة اختبار ناجحة مع توافق الاتجاه.";
+      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه.";
     }
 
   } else if (putScore > callScore) {
-
     if (!higherTrend.putAligned) {
       reason = "تم منع PUT: الاتجاه الأكبر لا يؤكد الهبوط.";
 
     } else if (!breakoutRetest.put.confirmed) {
       reason = "انتظار كسر الدعم وإعادة اختباره.";
 
-    } else if (
-      sr.nearSupport &&
-      !breakoutRetest.put.confirmed
-    ) {
-      reason = "تم منع PUT بسبب قرب الدعم.";
-
     } else if (stochastic.k <= 5 || rsi <= 25) {
       reason = "تشبع بيعي شديد؛ تم منع PUT.";
 
     } else {
       signal = "PUT";
-      reason = "كسر الدعم وإعادة اختبار ناجحة مع توافق الاتجاه.";
+      reason = "كسر الدعم وإعادة اختباره مع توافق الاتجاه.";
     }
   }
 
@@ -960,37 +937,29 @@ async function analyzeMarket(marketKey) {
     market,
     marketKey,
     currentPrice,
-
     ema9,
     ema21,
     ema50,
     ema200,
-
     rsi,
     adx: adxData.adx,
     plusDI: adxData.plusDI,
     minusDI: adxData.minusDI,
-
     stochastic,
     bollinger,
     atr,
     sr,
-
     higherTrend,
     breakoutRetest,
     volatility,
-
     callScore,
     putScore,
     difference,
     confidence: strongestScore,
-
     signal,
     reason,
     reasons,
-
     candleTime: latest.datetime,
-
     time: new Date().toLocaleString("ar-SA", {
       timeZone: "Asia/Riyadh"
     })
@@ -998,7 +967,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 15. تنسيق تقرير التحليل
+// 15. تنسيق التقرير
 // =====================================
 
 function formatAnalysis(r) {
@@ -1016,8 +985,8 @@ function formatAnalysis(r) {
 
   const scoreStatus =
     r.confidence >= MIN_SIGNAL_SCORE
-      ? "مؤهل للإشارة من ناحية التقييم"
-      : "غير مؤهل";
+      ? "التقييم تجاوز الحد الأدنى للنقاط"
+      : "التقييم أقل من الحد الأدنى";
 
   const reasonList = r.reasons.length
     ? r.reasons.map(x => `• ${x}`).join("\n")
@@ -1030,6 +999,10 @@ function formatAnalysis(r) {
   const putStatus = r.breakoutRetest.put.confirmed
     ? `مؤكد عند ${fmt(r.breakoutRetest.put.level)}`
     : "لم يتأكد";
+
+  const rangeStatus = r.sr.tightRange
+    ? "نطاق ضيق - ممنوع إصدار الإشارة"
+    : "النطاق غير مصنف ضيقاً";
 
   return `
 📊 SMART IQ SIGNALS 30
@@ -1064,12 +1037,15 @@ ATR 14: ${fmt(r.atr)}
 الدعم: ${fmt(r.sr.support)}
 المقاومة: ${fmt(r.sr.resistance)}
 
+عرض النطاق: ${fmt(r.sr.rangeWidth)}
+فلتر النطاق: ${rangeStatus}
+
 ━━━━━━━━━━━━━━━━
 
 🧭 الاتجاه الأكبر:
 ${r.higherTrend.label}
 
-🔎 كسر المقاومة وإعادة الاختبار:
+🔎 اختراق المقاومة وإعادة الاختبار:
 ${callStatus}
 
 🔎 كسر الدعم وإعادة الاختبار:
@@ -1140,8 +1116,7 @@ bot.on("message", msg => {
 });
 
 bot.onText(/^\/start(?:@\w+)?$/, async msg => {
-  try {
-    await bot.sendMessage(msg.chat.id, `
+  await bot.sendMessage(msg.chat.id, `
 مرحباً بك في SMART IQ SIGNALS 30 👋
 
 الأسواق المتاحة:
@@ -1158,10 +1133,7 @@ bot.onText(/^\/start(?:@\w+)?$/, async msg => {
 
 مدة التحليل: دقيقة واحدة.
 مصدر البيانات: Twelve Data.
-    `);
-  } catch (error) {
-    console.error("Start command error:", error);
-  }
+  `);
 });
 
 bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
@@ -1192,11 +1164,13 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 الحد الأدنى لـ ADX: ${MIN_ADX}
 فرق التقييم المطلوب: ${MIN_SCORE_DIFFERENCE}
 
-الإضافات:
+التحديثات:
 ✅ ADX بطريقة Wilder
 ✅ EMA 50 و EMA 200
-✅ كسر الدعم والمقاومة
-✅ إعادة اختبار المستوى
+✅ اختراق بعد إغلاق شمعة مكتملة
+✅ إعادة اختبار في آخر شمعة مكتملة
+✅ منع التأكيد المتعارض
+✅ فلتر ضيق الدعم والمقاومة
   `);
 });
 
@@ -1241,9 +1215,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
     "📊 اختر السوق الذي تريد تحليله:",
-    {
-      reply_markup: getMarketsKeyboard()
-    }
+    { reply_markup: getMarketsKeyboard() }
   );
 });
 
@@ -1307,7 +1279,6 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     if (isChecking) return;
 
     isChecking = true;
-
     const destination = monitorChatId;
 
     try {
