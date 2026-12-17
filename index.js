@@ -48,8 +48,7 @@ const sentSignalKeys = new Set();
 function addToLimitedSet(set, value, max = 1000) {
   set.add(value);
   while (set.size > max) {
-    const first = set.values().next().value;
-    set.delete(first);
+    set.delete(set.values().next().value);
   }
 }
 
@@ -58,8 +57,9 @@ function round(value, digits = 5) {
 }
 
 function average(values) {
-  if (!values.length) return 0;
-  return values.reduce((a, b) => a + b, 0) / values.length;
+  return values.length
+    ? values.reduce((a, b) => a + b, 0) / values.length
+    : 0;
 }
 
 function calculateEMA(values, period) {
@@ -69,7 +69,7 @@ function calculateEMA(values, period) {
   let ema = average(values.slice(0, period));
 
   for (let i = period; i < values.length; i++) {
-    ema = (values[i] * multiplier) + (ema * (1 - multiplier));
+    ema = values[i] * multiplier + ema * (1 - multiplier);
   }
 
   return ema;
@@ -92,17 +92,15 @@ function calculateRSI(values, period = 14) {
 
   for (let i = period + 1; i < values.length; i++) {
     const change = values[i] - values[i - 1];
-    const gain = Math.max(change, 0);
-    const loss = Math.max(-change, 0);
 
-    avgGain = ((avgGain * (period - 1)) + gain) / period;
-    avgLoss = ((avgLoss * (period - 1)) + loss) / period;
+    avgGain = (avgGain * (period - 1) + Math.max(change, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-change, 0)) / period;
   }
 
   if (avgLoss === 0) return 100;
 
   const rs = avgGain / avgLoss;
-  return 100 - (100 / (1 + rs));
+  return 100 - 100 / (1 + rs);
 }
 
 function calculateATR(candles, period = 14) {
@@ -158,17 +156,17 @@ function calculateADX(candles, period = 14) {
 
   for (let i = period; i < tr.length; i++) {
     if (i > period) {
-      smoothedTR = smoothedTR - (smoothedTR / period) + tr[i];
-      smoothedPlus = smoothedPlus - (smoothedPlus / period) + plusDM[i];
-      smoothedMinus = smoothedMinus - (smoothedMinus / period) + minusDM[i];
+      smoothedTR = smoothedTR - smoothedTR / period + tr[i];
+      smoothedPlus = smoothedPlus - smoothedPlus / period + plusDM[i];
+      smoothedMinus = smoothedMinus - smoothedMinus / period + minusDM[i];
     }
 
     const plusDI = smoothedTR ? 100 * smoothedPlus / smoothedTR : 0;
     const minusDI = smoothedTR ? 100 * smoothedMinus / smoothedTR : 0;
-    const denominator = plusDI + minusDI;
+    const total = plusDI + minusDI;
 
     dxValues.push(
-      denominator ? 100 * Math.abs(plusDI - minusDI) / denominator : 0
+      total ? 100 * Math.abs(plusDI - minusDI) / total : 0
     );
   }
 
@@ -179,13 +177,14 @@ function calculateADX(candles, period = 14) {
   let adx = average(dxValues.slice(0, period));
 
   for (let i = period; i < dxValues.length; i++) {
-    adx = ((adx * (period - 1)) + dxValues[i]) / period;
+    adx = (adx * (period - 1) + dxValues[i]) / period;
   }
 
-  const plusDI = smoothedTR ? 100 * smoothedPlus / smoothedTR : 0;
-  const minusDI = smoothedTR ? 100 * smoothedMinus / smoothedTR : 0;
-
-  return { adx, plusDI, minusDI };
+  return {
+    adx,
+    plusDI: smoothedTR ? 100 * smoothedPlus / smoothedTR : 0,
+    minusDI: smoothedTR ? 100 * smoothedMinus / smoothedTR : 0
+  };
 }
 
 function calculateStochastic(candles, period = 14) {
@@ -218,14 +217,14 @@ function calculateBollinger(candles, period = 20) {
 
   const closes = candles.slice(-period).map(c => c.close);
   const middle = average(closes);
-  const variance = average(closes.map(v => Math.pow(v - middle, 2)));
+  const variance = average(closes.map(v => (v - middle) ** 2));
   const deviation = Math.sqrt(variance);
 
   return {
     upper: middle + 2 * deviation,
     middle,
     lower: middle - 2 * deviation,
-    width: middle ? (4 * deviation / middle) * 100 : 0
+    width: middle ? 400 * deviation / middle : 0
   };
 }
 
@@ -237,31 +236,18 @@ function getPivotLevels(candles) {
   for (let i = left; i < candles.length - right; i++) {
     const current = candles[i];
 
-    const previousHighs = candles
-      .slice(i - left, i)
-      .map(c => c.high);
+    const previous = candles.slice(i - left, i);
+    const next = candles.slice(i + 1, i + right + 1);
 
-    const nextHighs = candles
-      .slice(i + 1, i + right + 1)
-      .map(c => c.high);
+    const isHigh =
+      current.high > Math.max(...previous.map(c => c.high)) &&
+      current.high >= Math.max(...next.map(c => c.high));
 
-    const previousLows = candles
-      .slice(i - left, i)
-      .map(c => c.low);
+    const isLow =
+      current.low < Math.min(...previous.map(c => c.low)) &&
+      current.low <= Math.min(...next.map(c => c.low));
 
-    const nextLows = candles
-      .slice(i + 1, i + right + 1)
-      .map(c => c.low);
-
-    const isPivotHigh =
-      current.high > Math.max(...previousHighs) &&
-      current.high >= Math.max(...nextHighs);
-
-    const isPivotLow =
-      current.low < Math.min(...previousLows) &&
-      current.low <= Math.min(...nextLows);
-
-    if (isPivotHigh) {
+    if (isHigh) {
       levels.push({
         type: "RESISTANCE",
         price: current.high,
@@ -270,7 +256,7 @@ function getPivotLevels(candles) {
       });
     }
 
-    if (isPivotLow) {
+    if (isLow) {
       levels.push({
         type: "SUPPORT",
         price: current.low,
@@ -305,7 +291,7 @@ function calculateSupportResistance(candles) {
 function checkRetestCandle(candle, direction, atr) {
   const body = Math.abs(candle.close - candle.open);
   const range = candle.high - candle.low;
-  const bodyRatio = range > 0 ? (body / range) * 100 : 0;
+  const bodyRatio = range > 0 ? body / range * 100 : 0;
 
   const correctDirection = direction === "CALL"
     ? candle.close > candle.open
@@ -321,32 +307,46 @@ function checkRetestCandle(candle, direction, atr) {
 }
 
 function detectBreakoutRetest(candles, atr, marketKey) {
+  const latestIndex = candles.length - 1;
+  const latest = candles[latestIndex];
+  const levels = getPivotLevels(candles);
+
+  const emptyChecks = {
+    breakout: false,
+    retestTouch: false,
+    heldBeyondLevel: false,
+    candleDirection: false,
+    candleBody: false,
+    candleRatio: false,
+    entryDistance: false,
+    age: false
+  };
+
   const empty = {
     direction: null,
     level: null,
     levelType: null,
     breakoutTime: null,
-    retestTime: null,
+    retestTime: latest.datetime,
     age: null,
     distance: null,
     maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
     candleCheck: null,
-    reason: "لا يوجد اختراق وإعادة اختبار مكتملان"
+    checks: { ...emptyChecks },
+    reason: "لم يتم العثور على اختراق مؤكد حديث",
+    key: null
   };
 
   if (!atr || candles.length < 30) return empty;
 
-  const latestIndex = candles.length - 1;
-  const latest = candles[latestIndex];
-  const levels = getPivotLevels(candles);
-
   const candidates = [];
 
-  for (
-    let breakoutIndex = Math.max(10, latestIndex - MAX_RETEST_AGE - 1);
-    breakoutIndex < latestIndex;
-    breakoutIndex++
-  ) {
+  const firstIndex = Math.max(
+    10,
+    latestIndex - MAX_RETEST_AGE
+  );
+
+  for (let breakoutIndex = firstIndex; breakoutIndex < latestIndex; breakoutIndex++) {
     const breakout = candles[breakoutIndex];
     const previous = candles[breakoutIndex - 1];
 
@@ -357,109 +357,95 @@ function detectBreakoutRetest(candles, atr, marketKey) {
     for (const level of knownLevels) {
       const buffer = atr * 0.05;
       const touchTolerance = atr * 0.15;
+      const age = latestIndex - breakoutIndex;
+
+      let direction;
+      let brokeLevel;
+      let heldBeyondLevel;
+      let touched;
+      let levelType;
 
       if (level.type === "RESISTANCE") {
-        const brokeAbove =
+        direction = "CALL";
+        levelType = "المقاومة السابقة التي تم اختراقها";
+
+        brokeLevel =
           previous.close <= level.price + buffer &&
           breakout.close > level.price + buffer;
 
-        if (!brokeAbove) continue;
+        heldBeyondLevel = latest.close > level.price;
 
-        const age = latestIndex - breakoutIndex;
-
-        if (age < 1 || age > MAX_RETEST_AGE) continue;
-
-        const touched =
+        touched =
           latest.low <= level.price + touchTolerance &&
           latest.high >= level.price - touchTolerance;
+      } else {
+        direction = "PUT";
+        levelType = "الدعم السابق الذي تم كسره";
 
-        const heldAbove = latest.close > level.price;
-
-        if (!touched || !heldAbove) continue;
-
-        const distance = Math.abs(latest.close - level.price);
-        const key = `${marketKey}:CALL:${level.price}:${breakout.datetime}`;
-
-        candidates.push({
-          direction: "CALL",
-          level: level.price,
-          levelType: "المقاومة السابقة التي تم اختراقها",
-          breakoutTime: breakout.datetime,
-          retestTime: latest.datetime,
-          age,
-          distance,
-          maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
-          candleCheck: checkRetestCandle(latest, "CALL", atr),
-          key
-        });
-      }
-
-      if (level.type === "SUPPORT") {
-        const brokeBelow =
+        brokeLevel =
           previous.close >= level.price - buffer &&
           breakout.close < level.price - buffer;
 
-        if (!brokeBelow) continue;
+        heldBeyondLevel = latest.close < level.price;
 
-        const age = latestIndex - breakoutIndex;
-
-        if (age < 1 || age > MAX_RETEST_AGE) continue;
-
-        const touched =
+        touched =
           latest.high >= level.price - touchTolerance &&
           latest.low <= level.price + touchTolerance;
-
-        const heldBelow = latest.close < level.price;
-
-        if (!touched || !heldBelow) continue;
-
-        const distance = Math.abs(latest.close - level.price);
-        const key = `${marketKey}:PUT:${level.price}:${breakout.datetime}`;
-
-        candidates.push({
-          direction: "PUT",
-          level: level.price,
-          levelType: "الدعم السابق الذي تم كسره",
-          breakoutTime: breakout.datetime,
-          retestTime: latest.datetime,
-          age,
-          distance,
-          maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
-          candleCheck: checkRetestCandle(latest, "PUT", atr),
-          key
-        });
       }
+
+      if (!brokeLevel) continue;
+
+      const candleCheck = checkRetestCandle(latest, direction, atr);
+      const distance = Math.abs(latest.close - level.price);
+      const maxDistance = atr * MAX_ENTRY_DISTANCE_ATR;
+
+      const checks = {
+        breakout: true,
+        retestTouch: touched,
+        heldBeyondLevel,
+        candleDirection: candleCheck.validDirection,
+        candleBody: candleCheck.validBody,
+        candleRatio: candleCheck.validRatio,
+        entryDistance: distance <= maxDistance,
+        age: age >= 1 && age <= MAX_RETEST_AGE
+      };
+
+      const key = `${marketKey}:${direction}:${level.price}:${breakout.datetime}`;
+
+      candidates.push({
+        direction,
+        level: level.price,
+        levelType,
+        breakoutTime: breakout.datetime,
+        retestTime: latest.datetime,
+        age,
+        distance,
+        maxDistance,
+        candleCheck,
+        checks,
+        key,
+        reason: "تم العثور على اختراق سابق، ويجري فحص شروط إعادة الاختبار"
+      });
     }
   }
 
-  if (!candidates.length) {
-    return empty;
-  }
+  if (!candidates.length) return empty;
 
-  candidates.sort((a, b) => a.distance - b.distance);
+  candidates.sort((a, b) => {
+    const aValid = Object.values(a.checks).filter(Boolean).length;
+    const bValid = Object.values(b.checks).filter(Boolean).length;
+
+    if (aValid !== bValid) return bValid - aValid;
+    return a.distance - b.distance;
+  });
 
   for (const candidate of candidates) {
     if (missedBreakoutKeys.has(candidate.key)) continue;
 
-    const candle = candidate.candleCheck;
+    const checks = candidate.checks;
+    const allPassed = Object.values(checks).every(Boolean);
 
-    if (
-      candidate.distance > candidate.maxDistance &&
-      candle.validDirection &&
-      candle.validBody &&
-      candle.validRatio
-    ) {
-      addToLimitedSet(missedBreakoutKeys, candidate.key);
-      waitingForFreshBreakout.add(`${marketKey}:${candidate.direction}`);
-      continue;
-    }
-
-    if (
-      candidate.distance <= candidate.maxDistance &&
-      candle.validDirection &&
-      candle.validBody &&
-      candle.validRatio
-    ) {
+    if (allPassed) {
       waitingForFreshBreakout.delete(
         `${marketKey}:${candidate.direction}`
       );
@@ -469,17 +455,42 @@ function detectBreakoutRetest(candles, atr, marketKey) {
         reason: "اختراق وإعادة اختبار مستوفيان للشروط"
       };
     }
+
+    if (
+      checks.age &&
+      checks.retestTouch &&
+      checks.heldBeyondLevel &&
+      checks.candleDirection &&
+      checks.candleBody &&
+      checks.candleRatio &&
+      !checks.entryDistance
+    ) {
+      addToLimitedSet(missedBreakoutKeys, candidate.key);
+      waitingForFreshBreakout.add(
+        `${marketKey}:${candidate.direction}`
+      );
+    }
+
+    const failed = Object.entries(checks)
+      .filter(([, passed]) => !passed)
+      .map(([name]) => name);
+
+    return {
+      ...candidate,
+      direction: null,
+      reason: "تم رصد اختراق، لكن بعض شروط إعادة الاختبار لم تتحقق",
+      failedChecks: failed
+    };
   }
 
   return {
     ...empty,
-    reason: "تم رصد إعادة اختبار، لكنها لم تستوفِ شروط الدخول"
+    reason: "تم تجاهل اختراق سبق تسجيله؛ ننتظر اختراقاً جديداً"
   };
 }
 
 function calculateSignalScore(direction, indicators, setup) {
   let score = 0;
-
   const bullish = direction === "CALL";
 
   if (bullish && indicators.ema9 > indicators.ema21) score += 15;
@@ -494,20 +505,12 @@ function calculateSignalScore(direction, indicators, setup) {
   if (indicators.adx >= 20) score += 15;
   else if (indicators.adx >= MIN_ADX) score += 8;
 
-  if (
-    bullish &&
-    indicators.plusDI > indicators.minusDI
-  ) score += 10;
+  if (bullish && indicators.plusDI > indicators.minusDI) score += 10;
+  if (!bullish && indicators.minusDI > indicators.plusDI) score += 10;
 
-  if (
-    !bullish &&
-    indicators.minusDI > indicators.plusDI
-  ) score += 10;
-
-  if (setup.candleCheck.validDirection) score += 10;
-  if (setup.candleCheck.validBody) score += 10;
-  if (setup.candleCheck.validRatio) score += 5;
-
+  if (setup.candleCheck?.validDirection) score += 10;
+  if (setup.candleCheck?.validBody) score += 10;
+  if (setup.candleCheck?.validRatio) score += 5;
   if (setup.distance <= setup.maxDistance) score += 5;
 
   return score;
@@ -535,7 +538,6 @@ function calculateIndicators(candles) {
 
 async function getCandles(marketKey) {
   const market = MARKETS[marketKey];
-
   if (!market) throw new Error("السوق غير معروف");
 
   const response = await axios.get(`${API_URL}/time_series`, {
@@ -553,7 +555,7 @@ async function getCandles(marketKey) {
     throw new Error(response.data.message || "خطأ من Twelve Data");
   }
 
-  if (!response.data.values || !Array.isArray(response.data.values)) {
+  if (!Array.isArray(response.data.values)) {
     throw new Error("لم تصل بيانات الشموع");
   }
 
@@ -573,7 +575,7 @@ async function getCandles(marketKey) {
     )
     .reverse();
 
-  // استبعاد آخر شمعة لأنها قد تكون غير مكتملة.
+  // استبعاد الشمعة الأخيرة لاحتمال عدم اكتمالها.
   candles.pop();
 
   if (candles.length < 220) {
@@ -593,7 +595,8 @@ function analyzeMarket(marketKey, candles) {
     !indicators.ema200 ||
     indicators.rsi === null ||
     indicators.adx === null ||
-    !indicators.atr
+    !indicators.atr ||
+    indicators.stochastic.k === null
   ) {
     throw new Error("المؤشرات غير مكتملة");
   }
@@ -654,18 +657,19 @@ function analyzeMarket(marketKey, candles) {
     blocks.push(setup.reason);
   }
 
-  if (
-    setup.direction === "CALL" &&
-    (indicators.stochastic.k >= 90 || indicators.rsi >= 70)
-  ) {
+  const callBlocked =
+    indicators.stochastic.k >= 90 ||
+    indicators.rsi >= 70;
+
+  const putBlocked =
+    indicators.stochastic.k < indicators.stochastic.d &&
+    indicators.stochastic.k > 80;
+
+  if (setup.direction === "CALL" && callBlocked) {
     blocks.push("السوق في منطقة تشبع شرائي");
   }
 
-  if (
-    setup.direction === "PUT" &&
-    indicators.stochastic.k < indicators.stochastic.d &&
-    indicators.stochastic.k > 80
-  ) {
+  if (setup.direction === "PUT" && putBlocked) {
     blocks.push("انعكاس صاعد مؤكد في Stochastic");
   }
 
@@ -674,12 +678,13 @@ function analyzeMarket(marketKey, candles) {
 
   if (setup.direction === "CALL") {
     selectedScore = callScore;
+
     if (
       callScore >= MIN_SIGNAL_SCORE &&
       indicators.adx >= MIN_ADX &&
       !narrowRange &&
       !volatilityBlocked &&
-      !(indicators.stochastic.k >= 90 || indicators.rsi >= 70)
+      !callBlocked
     ) {
       direction = "CALL";
     }
@@ -687,15 +692,13 @@ function analyzeMarket(marketKey, candles) {
 
   if (setup.direction === "PUT") {
     selectedScore = putScore;
+
     if (
       putScore >= MIN_SIGNAL_SCORE &&
       indicators.adx >= MIN_ADX &&
       !narrowRange &&
       !volatilityBlocked &&
-      !(
-        indicators.stochastic.k < indicators.stochastic.d &&
-        indicators.stochastic.k > 80
-      )
+      !putBlocked
     ) {
       direction = "PUT";
     }
@@ -712,7 +715,6 @@ function analyzeMarket(marketKey, candles) {
   return {
     market: MARKETS[marketKey],
     marketKey,
-    candles,
     indicators,
     structure,
     setup,
@@ -722,18 +724,22 @@ function analyzeMarket(marketKey, candles) {
     direction,
     blocks,
     narrowRange,
-    volatilityBlocked,
-    latestTime: latest.datetime
+    volatilityBlocked
   };
+}
+
+function checkLabel(value) {
+  return value ? "✅ ناجح" : "❌ فاشل";
 }
 
 function buildReport(result) {
   const i = result.indicators;
   const s = result.structure;
   const setup = result.setup;
+  const checks = setup.checks;
 
   const status = result.direction
-    ? `إشارة ${result.direction === "CALL" ? "شراء CALL" : "بيع PUT"}`
+    ? result.direction === "CALL" ? "شراء CALL" : "بيع PUT"
     : "لا توجد إشارة";
 
   const lines = [
@@ -760,18 +766,42 @@ function buildReport(result) {
     `الدعم: ${s.support === null ? "غير متاح" : round(s.support, 5)}`,
     `المقاومة: ${s.resistance === null ? "غير متاحة" : round(s.resistance, 5)}`,
     "",
-    "🔎 فحص الاختراق وإعادة الاختبار",
+    "🔎 تشخيص الاختراق وإعادة الاختبار",
     `النتيجة: ${setup.reason}`,
     `المستوى: ${setup.level === null ? "غير متاح" : round(setup.level, 5)}`,
     `نوع المستوى: ${setup.levelType || "غير محدد"}`,
+    `وقت الاختراق: ${setup.breakoutTime || "غير متاح"}`,
+    `وقت إعادة الاختبار: ${setup.retestTime || "غير متاح"}`,
+    `عمر الاختراق: ${setup.age === null ? "غير متاح" : setup.age + " شمعة"}`,
     `مسافة الدخول: ${setup.distance === null ? "غير متاحة" : round(setup.distance, 5)}`,
     `أقصى مسافة: ${round(setup.maxDistance, 5)}`,
+    "",
+    "🧪 فحص شروط الدخول",
+    `تأكيد الاختراق: ${checkLabel(checks.breakout)}`,
+    `ملامسة المستوى: ${checkLabel(checks.retestTouch)}`,
+    `الثبات بعد الاختراق/الكسر: ${checkLabel(checks.heldBeyondLevel)}`,
+    `اتجاه الشمعة: ${checkLabel(checks.candleDirection)}`,
+    `قوة جسم الشمعة: ${checkLabel(checks.candleBody)}`,
+    `نسبة جسم الشمعة: ${checkLabel(checks.candleRatio)}`,
+    `مسافة الدخول: ${checkLabel(checks.entryDistance)}`,
+    `عمر الاختراق: ${checkLabel(checks.age)}`
+  ];
+
+  if (setup.candleCheck) {
+    lines.push(
+      `حجم جسم الشمعة: ${round(setup.candleCheck.body, 6)}`,
+      `نسبة الجسم: ${round(setup.candleCheck.bodyRatio, 2)}%`,
+      `الحد الأدنى للجسم: ${round(i.atr * MIN_RETEST_BODY_ATR, 6)}`
+    );
+  }
+
+  lines.push(
     "",
     `درجة CALL: ${result.callScore}/100`,
     `درجة PUT: ${result.putScore}/100`,
     "",
     `📢 النتيجة: ${status}`
-  ];
+  );
 
   if (result.direction) {
     lines.push(
@@ -783,10 +813,7 @@ function buildReport(result) {
 
   if (result.blocks.length) {
     lines.push("", "⛔ أسباب منع الإشارة:");
-
-    result.blocks.forEach(reason => {
-      lines.push(`• ${reason}`);
-    });
+    result.blocks.forEach(reason => lines.push(`• ${reason}`));
   }
 
   lines.push(
@@ -805,14 +832,15 @@ async function sendAnalysis(chatId, marketKey) {
     const result = analyzeMarket(marketKey, candles);
 
     await bot.sendMessage(chatId, buildReport(result));
-
     return result;
   } catch (error) {
     console.error("Analysis error:", error.message);
+
     await bot.sendMessage(
       chatId,
       `تعذر تحليل ${MARKETS[marketKey]?.name || marketKey}.\nالسبب: ${error.message}`
     );
+
     return null;
   }
 }
@@ -828,7 +856,6 @@ async function monitorMarket(chatId, marketKey) {
     if (!result.direction) return;
 
     const setupKey = result.setup.key;
-
     if (!setupKey || sentSignalKeys.has(setupKey)) return;
 
     addToLimitedSet(sentSignalKeys, setupKey);
@@ -859,8 +886,6 @@ async function monitorMarket(chatId, marketKey) {
 }
 
 bot.onText(/\/start/, async msg => {
-  const chatId = msg.chat.id;
-
   const message = [
     "مرحباً بك في Smart IQ Signals 30 👋",
     "",
@@ -875,10 +900,10 @@ bot.onText(/\/start/, async msg => {
     "/stopmonitor - إيقاف المراقبة",
     "/myid - عرض رقم المحادثة",
     "",
-    "تنبيه: البوت يقدم تحليلاً وإشارات فقط ولا ينفذ صفقات."
+    "البوت يقدم تحليلاً وإشارات فقط ولا ينفذ صفقات."
   ].join("\n");
 
-  await bot.sendMessage(chatId, message);
+  await bot.sendMessage(msg.chat.id, message);
 });
 
 bot.onText(/\/myid/, async msg => {
@@ -892,32 +917,32 @@ bot.onText(/\/markets/, async msg => {
 
   await bot.sendMessage(
     msg.chat.id,
-    "📊 الأسواق المتاحة:\n\n" + lines.join("\n") +
+    "📊 الأسواق المتاحة:\n\n" +
+    lines.join("\n") +
     `\n\nالسوق المحدد حالياً: ${selectedMarket}`
   );
 });
 
 bot.onText(/\/market(?:\s+([A-Za-z0-9]+))?/, async (msg, match) => {
-  const chatId = msg.chat.id;
   const key = match[1]?.toUpperCase();
 
   if (!key) {
     await bot.sendMessage(
-      chatId,
-      `السوق الحالي: ${selectedMarket}\nاستخدم مثلاً: /market GOLD`
+      msg.chat.id,
+      `السوق الحالي: ${selectedMarket}\nاستخدم مثلاً: /market EURUSD`
     );
     return;
   }
 
   if (!MARKETS[key]) {
-    await bot.sendMessage(chatId, "السوق غير موجود. استخدم /markets");
+    await bot.sendMessage(msg.chat.id, "السوق غير موجود. استخدم /markets");
     return;
   }
 
   selectedMarket = key;
 
   await bot.sendMessage(
-    chatId,
+    msg.chat.id,
     `تم اختيار السوق: ${MARKETS[key].name}\nالرمز: ${MARKETS[key].symbol}`
   );
 });
@@ -927,20 +952,16 @@ bot.onText(/\/analyze/, async msg => {
 });
 
 bot.onText(/\/status/, async msg => {
-  const status = monitorInterval
-    ? "المراقبة تعمل"
-    : "المراقبة متوقفة";
-
   await bot.sendMessage(
     msg.chat.id,
     [
       "📊 حالة Smart IQ Signals 30",
       "",
-      `حالة البوت: يعمل`,
-      `حالة المراقبة: ${status}`,
+      "حالة البوت: يعمل",
+      `حالة المراقبة: ${monitorInterval ? "تعمل" : "متوقفة"}`,
       `السوق المحدد: ${selectedMarket}`,
       `الرمز: ${MARKETS[selectedMarket].symbol}`,
-      `فاصل البيانات: دقيقة واحدة`,
+      "فاصل البيانات: دقيقة واحدة",
       `مدة الصفقة المقترحة: ${TRADE_DURATION}`
     ].join("\n")
   );
@@ -991,5 +1012,3 @@ const server = http.createServer((req, res) => {
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`Server running on port ${PORT}`);
 });
-
-  
