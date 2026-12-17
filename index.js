@@ -49,9 +49,6 @@ const RANGE_ATR_MULTIPLIER = 1.2;
 const MAX_ENTRY_DISTANCE_ATR = 0.5;
 const MIN_RETEST_BODY_ATR = 0.2;
 const MIN_RETEST_BODY_RATIO = 0.5;
-
-// يجب أن يحدث الاختراق خلال آخر 3 شموع مكتملة
-// قبل شمعة إعادة الاختبار.
 const MAX_RETEST_AGE_CANDLES = 3;
 
 const CALL_STOCH_MAX = 90;
@@ -59,6 +56,8 @@ const CALL_RSI_MAX = 70;
 
 const PUT_STOCH_MIN = 10;
 const PUT_RSI_MIN = 30;
+
+const VOLATILITY_BLOCK_MULTIPLIER = 2;
 
 const RESULT_WAIT_MS = 60000;
 const pendingEvaluations = new Set();
@@ -347,6 +346,7 @@ function calculateBollinger(prices, period = 20) {
   ) / period;
 
   const deviation = Math.sqrt(variance);
+
   const upper = middle + 2 * deviation;
   const lower = middle - 2 * deviation;
 
@@ -486,7 +486,6 @@ function calculateSupportResistance(candles, price, atr) {
 function checkRetestCandle(candle, atr, direction) {
   const candleRange = candle.high - candle.low;
   const body = Math.abs(candle.close - candle.open);
-
   const bodyRatio = candleRange > 0 ? body / candleRange : 0;
 
   const correctDirection =
@@ -516,6 +515,8 @@ function detectBreakoutRetest(candles, atr) {
   const emptySetup = () => ({
     setupFound: false,
     confirmed: false,
+    entryMissed: false,
+    status: "NO_SETUP",
     level: null,
     breakoutTime: null,
     retestTime: null,
@@ -562,7 +563,7 @@ function detectBreakoutRetest(candles, atr) {
   const rawCallCandidates = [];
   const rawPutCandidates = [];
 
-  // بداية البحث: آخر 3 شموع قبل شمعة إعادة الاختبار
+  // البحث في آخر 3 شموع قبل شمعة إعادة الاختبار
   const freshnessStart = Math.max(
     recentStart,
     n - 1 - MAX_RETEST_AGE_CANDLES
@@ -644,7 +645,6 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
-  // المرشح الصالح يجب أن يجتاز المسافة والشمعة معاً
   function isValidCandidate(candidate) {
     return (
       candidate.distanceAllowed &&
@@ -655,11 +655,9 @@ function detectBreakoutRetest(candles, atr) {
   const validCallCandidates = rawCallCandidates.filter(isValidCandidate);
   const validPutCandidates = rawPutCandidates.filter(isValidCandidate);
 
-  // الأعداد تشمل المرشحين الصالحين فقط
   result.callCandidatesCount = validCallCandidates.length;
   result.putCandidatesCount = validPutCandidates.length;
 
-  // التعارض فقط إذا وجد إعداد صالح في الاتجاهين
   result.conflict =
     validCallCandidates.length > 0 &&
     validPutCandidates.length > 0;
@@ -667,8 +665,6 @@ function detectBreakoutRetest(candles, atr) {
   function applyCandidate(target, rawCandidates, validCandidates, direction) {
     if (!rawCandidates.length) return;
 
-    // نختار أحدث إعداد صالح إن وجد،
-    // وإلا نعرض أحدث محاولة فاشلة للتشخيص.
     const candidatesToUse =
       validCandidates.length > 0
         ? validCandidates
@@ -682,6 +678,7 @@ function detectBreakoutRetest(candles, atr) {
     const check = chosen.candleCheck;
 
     const confirmed = isValidCandidate(chosen);
+
     const failures = [];
 
     if (!chosen.distanceAllowed) {
@@ -691,8 +688,8 @@ function detectBreakoutRetest(candles, atr) {
     if (!check.correctDirection) {
       failures.push(
         direction === "CALL"
-          ? "الشمعة ليست صاعدة"
-          : "الشمعة ليست هابطة"
+          ? "شمعة إعادة الاختبار ليست صاعدة"
+          : "شمعة إعادة الاختبار ليست هابطة"
       );
     }
 
@@ -704,13 +701,30 @@ function detectBreakoutRetest(candles, atr) {
       failures.push("نسبة الجسم أقل من 50% من طول الشمعة");
     }
 
+    // تمييز فرصة الدخول الفائتة عن إعادة الاختبار الضعيفة
+    const entryMissed =
+      !chosen.distanceAllowed &&
+      check.strong;
+
+    let status = "INVALID_RETEST";
+
+    if (confirmed) {
+      status = "CONFIRMED";
+    } else if (entryMissed) {
+      status = "ENTRY_MISSED";
+    }
+
     target.setupFound = true;
     target.confirmed = confirmed;
+    target.entryMissed = entryMissed;
+    target.status = status;
+
     target.level = chosen.level;
     target.breakoutTime = chosen.breakoutTime;
     target.retestTime = chosen.retestTime;
     target.ageCandles = chosen.ageCandles;
     target.maxRetestAgeCandles = MAX_RETEST_AGE_CANDLES;
+
     target.distance = chosen.distance;
     target.maxDistance = atr * MAX_ENTRY_DISTANCE_ATR;
     target.distanceAllowed = chosen.distanceAllowed;
@@ -724,9 +738,15 @@ function detectBreakoutRetest(candles, atr) {
     target.candleBodyLargeEnough = check.bodyLargeEnough;
     target.candleBodyRatioEnough = check.bodyRatioEnough;
 
-    target.failureReason = confirmed
-      ? "اجتاز جميع فلاتر المسافة والشمعة والحداثة."
-      : failures.join("؛ ");
+    if (confirmed) {
+      target.failureReason =
+        "إعادة الاختبار اجتازت فلاتر المسافة والشمعة والحداثة.";
+    } else if (entryMissed) {
+      target.failureReason =
+        "الاختراق وإعادة الاختبار صحيحان، لكن السعر ابتعد عن المستوى؛ فرصة الدخول فاتت.";
+    } else {
+      target.failureReason = failures.join("؛ ");
+    }
   }
 
   applyCandidate(
@@ -771,10 +791,13 @@ function checkVolatility(candles) {
     ? previous.reduce((a, b) => a + b, 0) / previous.length
     : 0;
 
+  const threshold = average * VOLATILITY_BLOCK_MULTIPLIER;
+
   return {
-    blocked: average > 0 && latest >= average * 2,
+    blocked: average > 0 && latest >= threshold,
     latest,
-    average
+    average,
+    threshold
   };
 }
 
@@ -827,7 +850,6 @@ function checkOverboughtOversold(rsi, stochastic) {
     stochastic.k <= PUT_STOCH_MIN ||
     rsi <= PUT_RSI_MIN;
 
-  // التشبع البيعي وحده لا يمنع PUT
   const putBlocked = bullishStochasticReversal;
 
   return {
@@ -942,7 +964,6 @@ function calculateSignalScores(data) {
     reasons.push("EMA 50/200 يؤكد الاتجاه الهابط");
   }
 
-  // لا تُمنح نقاط الاختراق إلا للإعداد الصالح فعلاً
   if (breakoutRetest.call.confirmed) {
     callScore += 15;
     reasons.push("اختراق المقاومة وإعادة اختبارها اجتازا الفلاتر");
@@ -978,15 +999,21 @@ function buildRejectionDiagnostics(data) {
   const putIssues = [];
 
   if (volatility.blocked) {
-    globalIssues.push("التذبذب الحالي غير طبيعي مقارنة بالشموع السابقة.");
+    globalIssues.push(
+      "التذبذب الحالي غير طبيعي مقارنة بمتوسط الشموع السابقة."
+    );
   }
 
   if (adx < MIN_ADX) {
-    globalIssues.push(`قوة الاتجاه ADX أقل من الحد المطلوب ${MIN_ADX}.`);
+    globalIssues.push(
+      `قوة الاتجاه ADX أقل من الحد المطلوب ${MIN_ADX}.`
+    );
   }
 
   if (sr.tightRange) {
-    globalIssues.push("نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR.");
+    globalIssues.push(
+      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR."
+    );
   }
 
   if (breakoutRetest.conflict) {
@@ -996,11 +1023,15 @@ function buildRejectionDiagnostics(data) {
   }
 
   if (difference < MIN_SCORE_DIFFERENCE) {
-    globalIssues.push("الفرق بين تقييم CALL وPUT أقل من الحد المطلوب.");
+    globalIssues.push(
+      "الفرق بين تقييم CALL وPUT أقل من الحد المطلوب."
+    );
   }
 
   if (Math.max(callScore, putScore) < MIN_SIGNAL_SCORE) {
-    globalIssues.push(`التقييم الأعلى أقل من الحد المطلوب ${MIN_SIGNAL_SCORE}.`);
+    globalIssues.push(
+      `التقييم الأعلى أقل من الحد المطلوب ${MIN_SIGNAL_SCORE}.`
+    );
   }
 
   if (!higherTrend.callAligned) {
@@ -1015,6 +1046,10 @@ function buildRejectionDiagnostics(data) {
     callIssues.push(
       `لم يتم العثور على اختراق مقاومة وإعادة اختبار حديثة خلال ${MAX_RETEST_AGE_CANDLES} شموع.`
     );
+  } else if (breakoutRetest.call.entryMissed) {
+    callIssues.push(
+      "الاختراق وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت."
+    );
   } else if (!breakoutRetest.call.confirmed) {
     callIssues.push(
       `إعداد CALL لم يجتز الفلاتر: ${breakoutRetest.call.failureReason}`
@@ -1026,16 +1061,24 @@ function buildRejectionDiagnostics(data) {
   }
 
   if (saturation.putBlocked) {
-    putIssues.push("PUT ممنوع بسبب ظهور انعكاس صاعد مؤكد في Stochastic.");
+    putIssues.push(
+      "PUT ممنوع بسبب ظهور انعكاس صاعد مؤكد في Stochastic."
+    );
   }
 
   if (saturation.putOversold && !saturation.putBlocked) {
-    putIssues.push("يوجد تشبع بيعي، لكنه لا يمنع PUT وحده.");
+    putIssues.push(
+      "يوجد تشبع بيعي، لكنه لا يمنع PUT وحده."
+    );
   }
 
   if (!breakoutRetest.put.setupFound) {
     putIssues.push(
       `لم يتم العثور على كسر دعم وإعادة اختبار حديثة خلال ${MAX_RETEST_AGE_CANDLES} شموع.`
+    );
+  } else if (breakoutRetest.put.entryMissed) {
+    putIssues.push(
+      "الكسر وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت."
     );
   } else if (!breakoutRetest.put.confirmed) {
     putIssues.push(
@@ -1085,7 +1128,6 @@ async function analyzeMarket(marketKey) {
 
   const breakoutRetest = detectBreakoutRetest(candles, atr);
   const volatility = checkVolatility(candles);
-
   const saturation = checkOverboughtOversold(rsi, stochastic);
 
   const scores = calculateSignalScores({
@@ -1119,7 +1161,8 @@ async function analyzeMarket(marketKey) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
 
   } else if (sr.tightRange) {
-    reason = "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR؛ انتظار خروج السعر.";
+    reason =
+      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR؛ انتظار خروج السعر.";
 
   } else if (difference < MIN_SCORE_DIFFERENCE) {
     reason = "المؤشرات متعارضة أو متقاربة.";
@@ -1135,13 +1178,16 @@ async function analyzeMarket(marketKey) {
       reason = saturation.callReason + " تم منع CALL.";
 
     } else if (!breakoutRetest.call.confirmed) {
-      reason = breakoutRetest.call.setupFound
-        ? breakoutRetest.call.failureReason
-        : "انتظار اختراق مقاومة وإعادة اختبار حديثة.";
+      reason = breakoutRetest.call.entryMissed
+        ? "فرصة CALL فاتت: السعر ابتعد عن مستوى إعادة الاختبار."
+        : breakoutRetest.call.setupFound
+          ? breakoutRetest.call.failureReason
+          : "انتظار اختراق مقاومة وإعادة اختبار حديثة.";
 
     } else {
       signal = "CALL";
-      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
+      reason =
+        "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
     }
 
   } else if (putScore > callScore) {
@@ -1152,9 +1198,11 @@ async function analyzeMarket(marketKey) {
       reason = saturation.putReason + " تم منع PUT.";
 
     } else if (!breakoutRetest.put.confirmed) {
-      reason = breakoutRetest.put.setupFound
-        ? breakoutRetest.put.failureReason
-        : "انتظار كسر دعم وإعادة اختبار حديثة.";
+      reason = breakoutRetest.put.entryMissed
+        ? "فرصة PUT فاتت: السعر ابتعد عن مستوى إعادة الاختبار."
+        : breakoutRetest.put.setupFound
+          ? breakoutRetest.put.failureReason
+          : "انتظار كسر دعم وإعادة اختبار حديثة.";
 
     } else {
       signal = "PUT";
@@ -1229,8 +1277,8 @@ function formatAnalysis(r) {
 
   const scoreStatus =
     r.confidence >= MIN_SIGNAL_SCORE
-      ? "التقييم تجاوز الحد الأدنى للنقاط"
-      : "التقييم أقل من الحد الأدنى";
+      ? "التقييم تجاوز الحد الأدنى للنقاط، لكنه لا يكفي وحده لإصدار إشارة."
+      : "التقييم أقل من الحد الأدنى.";
 
   const reasonList = r.reasons.length
     ? r.reasons.map(x => `• ${x}`).join("\n")
@@ -1239,20 +1287,29 @@ function formatAnalysis(r) {
   const call = r.breakoutRetest.call;
   const put = r.breakoutRetest.put;
 
-  const callStatus = call.confirmed
-    ? `مؤكد عند ${fmt(call.level)}`
-    : call.setupFound
-      ? `إعادة الاختبار لم تجتز الفلاتر: ${call.failureReason}`
-      : "لم يتم العثور على إعادة اختبار حديثة";
+  function getSetupStatus(setup, direction) {
+    if (setup.confirmed) {
+      return "إعادة الاختبار مؤكدة واجتازت جميع الفلاتر.";
+    }
 
-  const putStatus = put.confirmed
-    ? `مؤكد عند ${fmt(put.level)}`
-    : put.setupFound
-      ? `إعادة الاختبار لم تجتز الفلاتر: ${put.failureReason}`
-      : "لم يتم العثور على إعادة اختبار حديثة";
+    if (setup.entryMissed) {
+      return "⚠️ اختراق وإعادة اختبار صحيحان، لكن فرصة الدخول فاتت بسبب ابتعاد السعر.";
+    }
+
+    if (setup.setupFound) {
+      return `إعادة الاختبار لم تجتز الفلاتر: ${setup.failureReason}`;
+    }
+
+    return `لم يتم العثور على إعادة اختبار حديثة لـ ${direction}.`;
+  }
+
+  const callStatus = getSetupStatus(call, "CALL");
+  const putStatus = getSetupStatus(put, "PUT");
 
   function candleDiagnostics(setup) {
-    if (!setup.setupFound) return "لا يوجد إعداد لإعادة الاختبار.";
+    if (!setup.setupFound) {
+      return "لا يوجد إعداد لإعادة الاختبار.";
+    }
 
     return `
 اتجاه الشمعة:
@@ -1271,9 +1328,20 @@ ${setup.candleStrong ? "اجتازت جميع الشروط" : "لم تجتز ج�
   }
 
   function setupDetails(setup, label) {
+    const entryStatus = !setup.setupFound
+      ? "لا يوجد إعداد"
+      : setup.confirmed
+        ? "إعداد صالح للدخول"
+        : setup.entryMissed
+          ? "فرصة الدخول فاتت بسبب ابتعاد السعر"
+          : "إعداد موجود لكنه لم يجتز الفلاتر";
+
     return `
 ${label}:
 ${setup.setupFound ? fmt(setup.level) : "لا يوجد إعداد"}
+
+حالة الإعداد:
+${entryStatus}
 
 وقت الاختراق أو الكسر:
 ${setup.breakoutTime || "غير متوفر"}
@@ -1330,6 +1398,10 @@ ${r.breakoutRetest.conflict
   const rangeStatus = r.sr.tightRange
     ? "نطاق ضيق - ممنوع إصدار الإشارة"
     : "النطاق غير مصنف ضيقاً";
+
+  const volatilityStatus = r.volatility.blocked
+    ? "تقلب غير طبيعي - تم منع الإشارة"
+    : "التقلب ضمن الحدود المقبولة";
 
   const globalDiagnostics = r.diagnostics.global.length
     ? r.diagnostics.global.map(x => `• ${x}`).join("\n")
@@ -1417,6 +1489,12 @@ ${RANGE_ATR_MULTIPLIER} ATR
 
 فلتر ADX:
 ${MIN_ADX} كحد أدنى
+
+فلتر التقلب:
+${VOLATILITY_BLOCK_MULTIPLIER} ضعف متوسط المدى السابق
+
+حالة التقلب:
+${volatilityStatus}
 
 فلتر التشبع الشرائي:
 Stochastic أقل من ${CALL_STOCH_MAX} و RSI أقل من ${CALL_RSI_MAX}
@@ -1691,13 +1769,15 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ احتساب المرشحين الصالحين فقط
 ✅ منع التعارض الوهمي بين المرشحين
 ✅ الاحتفاظ بتفاصيل المحاولات الفاشلة للتشخيص
+✅ التمييز بين فرصة الدخول الفائتة وإعادة الاختبار الضعيفة
 ✅ فلتر ضيق الدعم والمقاومة
 ✅ فلتر المسافة 0.5 ATR
 ✅ تشخيص تفصيلي لقوة شمعة إعادة الاختبار
 ✅ تشخيص منفصل لأسباب رفض CALL وPUT
 ✅ فلتر التشبع الشرائي
 ✅ السماح بـ PUT عند التشبع البيعي دون انعكاس صاعد مؤكد
-✅ تقييم تلقائي بعد 60 ثانية
+✅ فلتر التقلبات غير الطبيعية
+✅ تقييم تجريبي بعد 60 ثانية
   `);
 });
 
