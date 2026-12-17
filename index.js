@@ -446,7 +446,7 @@ function calculateATR(candles, period = 14) {
 }
 
 // =====================================
-// 10. استخراج مستويات السوق الموحدة
+// 10. استخراج مستويات السوق
 // =====================================
 
 function extractPivotLevels(candles) {
@@ -549,7 +549,7 @@ function calculateSupportResistance(candles, price, atr) {
 }
 
 // =====================================
-// 11. أدوات فلتر إعادة الاختبار
+// 11. فلتر شمعة إعادة الاختبار
 // =====================================
 
 function checkRetestCandle(candle, atr, direction) {
@@ -586,7 +586,7 @@ function checkRetestCandle(candle, atr, direction) {
 }
 
 // =====================================
-// 12. اختراق وإعادة اختبار مع الفلاتر
+// 12. اكتشاف الاختراق وإعادة الاختبار
 // =====================================
 
 function detectBreakoutRetest(candles, atr) {
@@ -732,7 +732,6 @@ function detectBreakoutRetest(candles, atr) {
   result.callCandidatesCount = callCandidates.length;
   result.putCandidatesCount = putCandidates.length;
 
-  // الاحتفاظ بتفاصيل الاتجاهين عند وجود تعارض
   result.conflict =
     callCandidates.length > 0 &&
     putCandidates.length > 0;
@@ -796,6 +795,7 @@ function detectBreakoutRetest(candles, atr) {
       : failures.join("؛ ");
   }
 
+  // الاحتفاظ بتفاصيل كل اتجاه حتى عند وجود تعارض
   applyCandidate(result.call, callCandidates, "CALL");
   applyCandidate(result.put, putCandidates, "PUT");
 
@@ -875,9 +875,7 @@ function checkOverboughtOversold(rsi, stochastic) {
     stochastic.k >= CALL_STOCH_MAX ||
     rsi >= CALL_RSI_MAX;
 
-  // تقاطع صاعد:
-  // K كان أقل من أو يساوي D ثم أصبح أعلى منه،
-  // مع ارتفاع K عن قراءته السابقة.
+  // تقاطع صاعد مع ارتفاع K
   const bullishStochasticReversal =
     stochastic.previousK <= stochastic.previousD &&
     stochastic.k > stochastic.d &&
@@ -887,8 +885,7 @@ function checkOverboughtOversold(rsi, stochastic) {
     stochastic.k <= PUT_STOCH_MIN ||
     rsi <= PUT_RSI_MIN;
 
-  // التشبع البيعي وحده لا يمنع PUT.
-  // المنع يكون عند ظهور تقاطع صاعد مؤكد مبدئياً.
+  // التشبع البيعي وحده لا يمنع PUT
   const putBlocked = bullishStochasticReversal;
 
   return {
@@ -1017,7 +1014,123 @@ function calculateSignalScores(data) {
 }
 
 // =====================================
-// 17. تحليل السوق
+// 17. التشخيص التفصيلي لأسباب الرفض
+// =====================================
+
+function buildRejectionDiagnostics(data) {
+  const {
+    breakoutRetest,
+    volatility,
+    adx,
+    sr,
+    higherTrend,
+    saturation,
+    callScore,
+    putScore,
+    difference
+  } = data;
+
+  const globalIssues = [];
+  const callIssues = [];
+  const putIssues = [];
+
+  if (volatility.blocked) {
+    globalIssues.push(
+      "التذبذب الحالي غير طبيعي مقارنة بالشموع السابقة."
+    );
+  }
+
+  if (adx < MIN_ADX) {
+    globalIssues.push(
+      `قوة الاتجاه ADX أقل من الحد المطلوب ${MIN_ADX}.`
+    );
+  }
+
+  if (sr.tightRange) {
+    globalIssues.push(
+      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR."
+    );
+  }
+
+  if (breakoutRetest.conflict) {
+    globalIssues.push(
+      "يوجد تعارض بين مرشحي CALL وPUT؛ تم منع الإشارة."
+    );
+  }
+
+  if (difference < MIN_SCORE_DIFFERENCE) {
+    globalIssues.push(
+      "الفرق بين تقييم CALL وPUT أقل من الحد المطلوب."
+    );
+  }
+
+  if (Math.max(callScore, putScore) < MIN_SIGNAL_SCORE) {
+    globalIssues.push(
+      `التقييم الأعلى أقل من الحد المطلوب ${MIN_SIGNAL_SCORE}.`
+    );
+  }
+
+  // تشخيص CALL
+  if (!higherTrend.callAligned) {
+    callIssues.push(
+      "الاتجاه الأكبر لا يؤكد الصعود."
+    );
+  }
+
+  if (saturation.callBlocked) {
+    callIssues.push(
+      "CALL ممنوع بسبب التشبع الشرائي."
+    );
+  }
+
+  if (!breakoutRetest.call.setupFound) {
+    callIssues.push(
+      "لم يتم العثور على اختراق مقاومة وإعادة اختبار."
+    );
+  } else if (!breakoutRetest.call.confirmed) {
+    callIssues.push(
+      `إعداد CALL لم يجتز الفلاتر: ${breakoutRetest.call.failureReason}`
+    );
+  }
+
+  // تشخيص PUT
+  if (!higherTrend.putAligned) {
+    putIssues.push(
+      "الاتجاه الأكبر لا يؤكد الهبوط."
+    );
+  }
+
+  if (saturation.putBlocked) {
+    putIssues.push(
+      "PUT ممنوع بسبب ظهور انعكاس صاعد مؤكد في Stochastic."
+    );
+  }
+
+  if (saturation.putOversold && !saturation.putBlocked) {
+    putIssues.push(
+      "يوجد تشبع بيعي، لكنه لا يمنع PUT وحده."
+    );
+  }
+
+  if (!breakoutRetest.put.setupFound) {
+    putIssues.push(
+      "لم يتم العثور على كسر دعم وإعادة اختبار."
+    );
+  } else if (!breakoutRetest.put.confirmed) {
+    putIssues.push(
+      `إعداد PUT لم يجتز الفلاتر: ${breakoutRetest.put.failureReason}`
+    );
+  }
+
+  return {
+    global: [...new Set(globalIssues)],
+    call: [...new Set(callIssues)],
+    put: [...new Set(putIssues)]
+  };
+}
+
+// =====================================
+// 18. تحليل السوق
 // =====================================
 
 async function analyzeMarket(marketKey) {
@@ -1080,6 +1193,7 @@ async function analyzeMarket(marketKey) {
   });
 
   const { callScore, putScore, reasons } = scores;
+
   const difference = Math.abs(callScore - putScore);
   const strongestScore = Math.max(callScore, putScore);
 
@@ -1087,7 +1201,8 @@ async function analyzeMarket(marketKey) {
   let reason = "الشروط غير مكتملة.";
 
   if (breakoutRetest.conflict) {
-    reason = "تعارض في إعدادَي الاختراق وإعادة الاختبار؛ تم منع الإشارة.";
+    reason =
+      "تعارض في إعدادَي الاختراق وإعادة الاختبار؛ تم منع الإشارة.";
 
   } else if (volatility.blocked) {
     reason = "تقلب غير طبيعي؛ تم منع الإشارة.";
@@ -1115,18 +1230,13 @@ async function analyzeMarket(marketKey) {
     } else if (!breakoutRetest.call.setupFound) {
       reason = "انتظار اختراق المقاومة وإعادة اختبارها.";
 
-    } else if (!breakoutRetest.call.distanceAllowed) {
-      reason = breakoutRetest.call.failureReason;
-
-    } else if (!breakoutRetest.call.candleStrong) {
-      reason = breakoutRetest.call.failureReason;
-
     } else if (!breakoutRetest.call.confirmed) {
-      reason = "شروط إعادة الاختبار غير مكتملة.";
+      reason = breakoutRetest.call.failureReason;
 
     } else {
       signal = "CALL";
-      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
+      reason =
+        "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
     }
 
   } else if (putScore > callScore) {
@@ -1139,20 +1249,27 @@ async function analyzeMarket(marketKey) {
     } else if (!breakoutRetest.put.setupFound) {
       reason = "انتظار كسر الدعم وإعادة اختباره.";
 
-    } else if (!breakoutRetest.put.distanceAllowed) {
-      reason = breakoutRetest.put.failureReason;
-
-    } else if (!breakoutRetest.put.candleStrong) {
-      reason = breakoutRetest.put.failureReason;
-
     } else if (!breakoutRetest.put.confirmed) {
-      reason = "شروط إعادة الاختبار غير مكتملة.";
+      reason = breakoutRetest.put.failureReason;
 
     } else {
       signal = "PUT";
-      reason = "كسر الدعم وإعادة اختباره مع توافق الاتجاه، دون ظهور انعكاس صاعد مؤكد في Stochastic.";
+      reason =
+        "كسر الدعم وإعادة اختباره مع توافق الاتجاه، دون ظهور انعكاس صاعد مؤكد في Stochastic.";
     }
   }
+
+  const diagnostics = buildRejectionDiagnostics({
+    breakoutRetest,
+    volatility,
+    adx: adxData.adx,
+    sr,
+    higherTrend,
+    saturation,
+    callScore,
+    putScore,
+    difference
+  });
 
   return {
     market,
@@ -1181,6 +1298,7 @@ async function analyzeMarket(marketKey) {
     signal,
     reason,
     reasons,
+    diagnostics,
     candleTime: latest.datetime,
     time: new Date().toLocaleString("ar-SA", {
       timeZone: "Asia/Riyadh"
@@ -1189,7 +1307,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 18. تنسيق التقرير
+// 19. تنسيق التقرير
 // =====================================
 
 function formatAnalysis(r) {
@@ -1217,21 +1335,17 @@ function formatAnalysis(r) {
   const call = r.breakoutRetest.call;
   const put = r.breakoutRetest.put;
 
-  const callStatus = r.breakoutRetest.conflict
-    ? `مرشح CALL عند ${fmt(call.level)} — لم تصدر إشارة بسبب التعارض`
-    : call.confirmed
-      ? `مؤكد عند ${fmt(call.level)}`
-      : call.setupFound
-        ? `إعادة الاختبار لم تجتز الفلاتر: ${call.failureReason}`
-        : "لم يتأكد";
+  const callStatus = call.confirmed
+    ? `مؤكد عند ${fmt(call.level)}`
+    : call.setupFound
+      ? `إعادة الاختبار لم تجتز الفلاتر: ${call.failureReason}`
+      : "لم يتأكد";
 
-  const putStatus = r.breakoutRetest.conflict
-    ? `مرشح PUT عند ${fmt(put.level)} — لم تصدر إشارة بسبب التعارض`
-    : put.confirmed
-      ? `مؤكد عند ${fmt(put.level)}`
-      : put.setupFound
-        ? `إعادة الاختبار لم تجتز الفلاتر: ${put.failureReason}`
-        : "لم يتأكد";
+  const putStatus = put.confirmed
+    ? `مؤكد عند ${fmt(put.level)}`
+    : put.setupFound
+      ? `إعادة الاختبار لم تجتز الفلاتر: ${put.failureReason}`
+      : "لم يتأكد";
 
   function candleDiagnostics(setup) {
     if (!setup.setupFound) {
@@ -1321,6 +1435,18 @@ ${r.breakoutRetest.conflict
   const rangeStatus = r.sr.tightRange
     ? "نطاق ضيق - ممنوع إصدار الإشارة"
     : "النطاق غير مصنف ضيقاً";
+
+  const globalDiagnostics = r.diagnostics.global.length
+    ? r.diagnostics.global.map(x => `• ${x}`).join("\n")
+    : "• لا توجد موانع عامة.";
+
+  const callDiagnostics = r.diagnostics.call.length
+    ? r.diagnostics.call.map(x => `• ${x}`).join("\n")
+    : "• لا توجد موانع خاصة بـ CALL.";
+
+  const putDiagnostics = r.diagnostics.put.length
+    ? r.diagnostics.put.map(x => `• ${x}`).join("\n")
+    : "• لا توجد موانع خاصة بـ PUT.";
 
   return `
 📊 SMART IQ SIGNALS 30
@@ -1428,7 +1554,23 @@ ${signalText}
 📋 أسباب التقييم:
 ${reasonList}
 
-القرار: ${r.reason}
+━━━━━━━━━━━━━━━━
+
+🔍 التشخيص التفصيلي لقرار المحرك:
+
+الموانع العامة:
+${globalDiagnostics}
+
+موانع CALL:
+${callDiagnostics}
+
+موانع PUT:
+${putDiagnostics}
+
+━━━━━━━━━━━━━━━━
+
+القرار النهائي:
+${r.reason}
 
 🕒 ${r.time}
 
@@ -1437,7 +1579,7 @@ ${reasonList}
 }
 
 // =====================================
-// 19. تقييم الإشارة بعد 60 ثانية
+// 20. تقييم الإشارة بعد 60 ثانية
 // =====================================
 
 async function sendSignalAndTrack(chatId, result, signalKey) {
@@ -1557,7 +1699,7 @@ ${exitPrice.toFixed(5)}
 }
 
 // =====================================
-// 20. إرسال التحليل
+// 21. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -1597,7 +1739,7 @@ async function sendAnalysis(chatId) {
 }
 
 // =====================================
-// 21. أوامر Telegram
+// 22. أوامر Telegram
 // =====================================
 
 bot.on("message", msg => {
@@ -1666,6 +1808,7 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ فلتر ضيق الدعم والمقاومة
 ✅ فلتر المسافة 0.5 ATR
 ✅ تشخيص تفصيلي لقوة شمعة إعادة الاختبار
+✅ تشخيص منفصل لأسباب رفض CALL وPUT
 ✅ فلتر التشبع الشرائي
 ✅ السماح بـ PUT عند التشبع البيعي دون انعكاس صاعد مؤكد
 ✅ تقييم تلقائي بعد 60 ثانية
@@ -1673,7 +1816,7 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 22. قائمة الأسواق
+// 23. قائمة الأسواق
 // =====================================
 
 function getMarketsKeyboard() {
@@ -1718,7 +1861,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 23. اختيار السوق
+// 24. اختيار السوق
 // =====================================
 
 bot.on("callback_query", async query => {
@@ -1753,7 +1896,7 @@ bot.on("callback_query", async query => {
 });
 
 // =====================================
-// 24. بدء المراقبة
+// 25. بدء المراقبة
 // =====================================
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
@@ -1831,7 +1974,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 25. إيقاف المراقبة
+// 26. إيقاف المراقبة
 // =====================================
 
 bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
@@ -1849,7 +1992,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 26. معالجة أخطاء Telegram
+// 27. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
@@ -1874,7 +2017,7 @@ bot.getMe()
   });
 
 // =====================================
-// 27. خادم Render
+// 28. خادم Render
 // =====================================
 
 const server = http.createServer((req, res) => {
