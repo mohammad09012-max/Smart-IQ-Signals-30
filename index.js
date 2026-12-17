@@ -41,9 +41,10 @@ const MONITOR_INTERVAL = 60000;
 const MAX_MONITOR_CHECKS = 20;
 const TRADE_DURATION = "دقيقة واحدة";
 
-const MIN_ADX = 20;
-const MIN_SIGNAL_SCORE = 75;
-const MIN_SCORE_DIFFERENCE = 10;
+// إعدادات المحرك النشط
+const MIN_ADX = 16;
+const MIN_SIGNAL_SCORE = 65;
+const MIN_SCORE_DIFFERENCE = 5;
 
 // =====================================
 // 2. جلب الشموع المكتملة
@@ -99,7 +100,7 @@ async function getCandles(marketKey) {
     )
     .reverse();
 
-  // حذف أحدث شمعة لأنها قد تكون غير مكتملة
+  // حذف أحدث شمعة لاحتمال عدم اكتمالها
   const completed = candles.slice(0, -1);
 
   if (completed.length < 50) {
@@ -358,10 +359,42 @@ function calculateBollinger(prices, period = 20) {
 }
 
 // =====================================
-// 8. الدعم والمقاومة
+// 8. ATR
 // =====================================
 
-function calculateSupportResistance(candles, price) {
+function calculateATR(candles, period = 14) {
+  if (candles.length < period + 1) {
+    throw new Error("بيانات ATR غير كافية.");
+  }
+
+  const ranges = [];
+
+  for (let i = 1; i < candles.length; i++) {
+    const current = candles[i];
+    const previous = candles[i - 1];
+
+    ranges.push(Math.max(
+      current.high - current.low,
+      Math.abs(current.high - previous.close),
+      Math.abs(current.low - previous.close)
+    ));
+  }
+
+  const recent = ranges.slice(-period);
+
+  return recent.reduce((a, b) => a + b, 0) /
+    recent.length;
+}
+
+// =====================================
+// 9. الدعم والمقاومة
+// =====================================
+
+function calculateSupportResistance(
+  candles,
+  price,
+  atr
+) {
   const data = candles.slice(-60);
 
   const supports = [];
@@ -399,30 +432,40 @@ function calculateSupportResistance(candles, price) {
     ? Math.min(...resistances)
     : null;
 
-  const threshold = price * 0.001;
+  // مسافة الحماية تعتمد على ATR
+  const threshold = Math.max(
+    atr * 0.35,
+    price * 0.0001
+  );
+
+  const supportDistance =
+    support === null ? null : price - support;
+
+  const resistanceDistance =
+    resistance === null ? null : resistance - price;
 
   return {
     support,
     resistance,
+    threshold,
 
     nearSupport:
-      support !== null &&
-      price - support <= threshold,
+      supportDistance !== null &&
+      supportDistance >= 0 &&
+      supportDistance <= threshold,
 
     nearResistance:
-      resistance !== null &&
-      resistance - price <= threshold,
+      resistanceDistance !== null &&
+      resistanceDistance >= 0 &&
+      resistanceDistance <= threshold,
 
-    supportDistance:
-      support === null ? null : price - support,
-
-    resistanceDistance:
-      resistance === null ? null : resistance - price
+    supportDistance,
+    resistanceDistance
   };
 }
 
 // =====================================
-// 9. فلتر التقلبات
+// 10. فلتر التقلبات
 // =====================================
 
 function checkVolatility(candles) {
@@ -455,7 +498,7 @@ function checkVolatility(candles) {
 }
 
 // =====================================
-// 10. محرك تقييم الإشارات من 100
+// 11. محرك تقييم الإشارات من 100
 // =====================================
 
 function calculateSignalScores(data) {
@@ -485,23 +528,23 @@ function calculateSignalScores(data) {
     reasons.push("اتجاه EMA هابط");
   }
 
-  // ب. RSI: 15 نقطة
-  if (rsi >= 52 && rsi <= 68) {
+  // ب. RSI: 15 نقطة - إعداد نشط
+  if (rsi >= 50 && rsi <= 70) {
     callScore += 15;
     reasons.push("RSI يدعم الصعود");
-  } else if (rsi >= 32 && rsi <= 48) {
+  } else if (rsi >= 30 && rsi <= 50) {
     putScore += 15;
     reasons.push("RSI يدعم الهبوط");
   }
 
-  // ج. ADX مع اتجاه DI: 15 نقطة
+  // ج. ADX و DI: 15 نقطة
   if (adxData.adx >= MIN_ADX) {
     if (adxData.plusDI > adxData.minusDI) {
       callScore += 15;
-      reasons.push("ADX وDI يدعمان الاتجاه الصاعد");
+      reasons.push("ADX وDI يدعمان الصعود");
     } else if (adxData.minusDI > adxData.plusDI) {
       putScore += 15;
-      reasons.push("ADX وDI يدعمان الاتجاه الهابط");
+      reasons.push("ADX وDI يدعمان الهبوط");
     }
   }
 
@@ -516,8 +559,8 @@ function calculateSignalScores(data) {
 
   if (
     stochastic.k > stochastic.d &&
-    stochastic.k >= 20 &&
-    stochastic.k <= 80
+    stochastic.k >= 10 &&
+    stochastic.k <= 90
   ) {
     callScore += 15;
     reasons.push(
@@ -527,8 +570,8 @@ function calculateSignalScores(data) {
     );
   } else if (
     stochastic.k < stochastic.d &&
-    stochastic.k >= 20 &&
-    stochastic.k <= 80
+    stochastic.k >= 10 &&
+    stochastic.k <= 90
   ) {
     putScore += 15;
     reasons.push(
@@ -563,14 +606,23 @@ function calculateSignalScores(data) {
   }
 
   // ز. الدعم والمقاومة: 10 نقاط
-  if (sr.nearSupport) {
-    callScore += 10;
-    reasons.push("السعر قريب من الدعم");
-  }
-
-  if (sr.nearResistance) {
-    putScore += 10;
-    reasons.push("السعر قريب من المقاومة");
+  // لا نمنح نقاطاً إذا كان السعر قريباً من المستويين معاً.
+  if (sr.nearSupport && !sr.nearResistance) {
+    if (
+      latest.close > latest.open &&
+      stochastic.k > stochastic.previousK
+    ) {
+      callScore += 10;
+      reasons.push("ارتداد محتمل من الدعم");
+    }
+  } else if (sr.nearResistance && !sr.nearSupport) {
+    if (
+      latest.close < latest.open &&
+      stochastic.k < stochastic.previousK
+    ) {
+      putScore += 10;
+      reasons.push("رفض سعري عند المقاومة");
+    }
   }
 
   return {
@@ -581,7 +633,7 @@ function calculateSignalScores(data) {
 }
 
 // =====================================
-// 11. تحليل السوق واتخاذ القرار
+// 12. تحليل السوق واتخاذ القرار
 // =====================================
 
 async function analyzeMarket(marketKey) {
@@ -604,7 +656,14 @@ async function analyzeMarket(marketKey) {
 
   const stochastic = calculateStochastic(candles);
   const bollinger = calculateBollinger(prices, 20);
-  const sr = calculateSupportResistance(candles, currentPrice);
+  const atr = calculateATR(candles, 14);
+
+  const sr = calculateSupportResistance(
+    candles,
+    currentPrice,
+    atr
+  );
+
   const volatility = checkVolatility(candles);
 
   const scores = calculateSignalScores({
@@ -636,37 +695,33 @@ async function analyzeMarket(marketKey) {
     reason = "تقلب غير طبيعي؛ تم منع الإشارة.";
   } else if (adxData.adx < MIN_ADX) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
+  } else if (sr.nearSupport && sr.nearResistance) {
+    reason = "السعر محصور بين دعم ومقاومة قريبين.";
   } else if (difference < MIN_SCORE_DIFFERENCE) {
     reason = "المؤشرات متعارضة أو متقاربة.";
   } else if (strongestScore < 60) {
     reason = "التقييم أقل من الحد الأدنى للمراقبة.";
   } else if (strongestScore < MIN_SIGNAL_SCORE) {
-    reason = "الفرصة تحت المراقبة ولم تبلغ حد الإشارة.";
+    reason = "الفرصة تحت المراقبة.";
   } else if (callScore > putScore) {
     if (sr.nearResistance) {
       reason = "تم منع CALL بسبب قرب المقاومة.";
-    } else if (stochastic.k >= 80) {
-      reason = "تم منع CALL بسبب التشبع الشرائي.";
-    } else if (rsi >= 70) {
-      reason = "تم منع CALL بسبب ارتفاع RSI.";
+    } else if (stochastic.k >= 95 || rsi >= 75) {
+      reason = "تشبع شرائي شديد؛ تم منع CALL.";
     } else {
       signal = "CALL";
-      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
+      reason = "توافق الاتجاه والزخم وتأكيدات السوق.";
     }
   } else if (putScore > callScore) {
     if (sr.nearSupport) {
       reason = "تم منع PUT بسبب قرب الدعم.";
-    } else if (stochastic.k <= 20) {
-      reason = "تم منع PUT بسبب التشبع البيعي.";
-    } else if (rsi <= 30) {
-      reason = "تم منع PUT بسبب انخفاض RSI.";
+    } else if (stochastic.k <= 5 || rsi <= 25) {
+      reason = "تشبع بيعي شديد؛ تم منع PUT.";
     } else {
       signal = "PUT";
-      reason = "توافق مؤشرات الاتجاه والزخم والسعر.";
+      reason = "توافق الاتجاه والزخم وتأكيدات السوق.";
     }
   }
-
-  const confidence = strongestScore;
 
   return {
     market,
@@ -680,12 +735,13 @@ async function analyzeMarket(marketKey) {
     minusDI: adxData.minusDI,
     stochastic,
     bollinger,
+    atr,
     sr,
     volatility,
     callScore,
     putScore,
     difference,
-    confidence,
+    confidence: strongestScore,
     signal,
     reason,
     reasons,
@@ -697,7 +753,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 12. تنسيق تقرير التحليل
+// 13. تنسيق تقرير التحليل
 // =====================================
 
 function formatAnalysis(r) {
@@ -750,6 +806,8 @@ Bollinger Upper: ${fmt(r.bollinger.upper)}
 Bollinger Middle: ${fmt(r.bollinger.middle)}
 Bollinger Lower: ${fmt(r.bollinger.lower)}
 
+ATR 14: ${fmt(r.atr)}
+
 الدعم: ${fmt(r.sr.support)}
 المقاومة: ${fmt(r.sr.resistance)}
 
@@ -782,7 +840,7 @@ ${reasonList}
 }
 
 // =====================================
-// 13. إرسال التحليل
+// 14. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -810,7 +868,7 @@ async function sendAnalysis(chatId) {
 }
 
 // =====================================
-// 14. أوامر Telegram
+// 15. أوامر Telegram
 // =====================================
 
 bot.on("message", msg => {
@@ -868,11 +926,12 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 
 حد الإشارة: ${MIN_SIGNAL_SCORE}/100
 الحد الأدنى لـ ADX: ${MIN_ADX}
+فرق التقييم المطلوب: ${MIN_SCORE_DIFFERENCE}
   `);
 });
 
 // =====================================
-// 15. قائمة الأسواق
+// 16. قائمة الأسواق
 // =====================================
 
 function getMarketsKeyboard() {
@@ -919,7 +978,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 16. اختيار السوق
+// 17. اختيار السوق
 // =====================================
 
 bot.on("callback_query", async query => {
@@ -954,7 +1013,7 @@ bot.on("callback_query", async query => {
 });
 
 // =====================================
-// 17. بدء المراقبة
+// 18. بدء المراقبة
 // =====================================
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
@@ -990,7 +1049,6 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
       monitorCount++;
 
       if (result.signal !== "NO SIGNAL") {
-        // منع تكرار الإشارة على الشمعة نفسها
         const signalKey =
           `${marketAtCheck}_${result.signal}_${result.candleTime}`;
 
@@ -1032,7 +1090,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 18. إيقاف المراقبة
+// 19. إيقاف المراقبة
 // =====================================
 
 bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
@@ -1050,7 +1108,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 19. معالجة أخطاء Telegram
+// 20. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
@@ -1061,7 +1119,6 @@ bot.on("error", error => {
   console.error("TELEGRAM ERROR:", error);
 });
 
-// تأكيد هوية البوت عند التشغيل
 bot.getMe()
   .then(info => {
     console.log(
@@ -1076,7 +1133,7 @@ bot.getMe()
   });
 
 // =====================================
-// 20. خادم Render
+// 21. خادم Render
 // =====================================
 
 const server = http.createServer((req, res) => {
