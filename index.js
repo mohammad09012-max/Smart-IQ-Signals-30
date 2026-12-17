@@ -19,35 +19,18 @@ if (!BOT_TOKEN || !TWELVE_DATA_API_KEY) {
   process.exit(1);
 }
 
-const bot = new TelegramBot(BOT_TOKEN, {
-  polling: true
-});
+const bot = new TelegramBot(BOT_TOKEN, { polling: true });
 
 // ==========================================
 // 2. الأسواق الخمسة
 // ==========================================
 
 const MARKETS = {
-  GOLD: {
-    name: "الذهب",
-    symbol: "XAU/USD"
-  },
-  EURUSD: {
-    name: "اليورو/الدولار",
-    symbol: "EUR/USD"
-  },
-  GBPUSD: {
-    name: "الجنيه/الدولار",
-    symbol: "GBP/USD"
-  },
-  USDJPY: {
-    name: "الدولار/الين",
-    symbol: "USD/JPY"
-  },
-  SOL: {
-    name: "سولانا",
-    symbol: "SOL/USD"
-  }
+  GOLD: { name: "الذهب", symbol: "XAU/USD" },
+  EURUSD: { name: "اليورو/الدولار", symbol: "EUR/USD" },
+  GBPUSD: { name: "الجنيه/الدولار", symbol: "GBP/USD" },
+  USDJPY: { name: "الدولار/الين", symbol: "USD/JPY" },
+  SOL: { name: "سولانا", symbol: "SOL/USD" }
 };
 
 const MARKET_KEYS = Object.keys(MARKETS);
@@ -60,8 +43,11 @@ const CONFIG = {
   INTERVAL: "1min",
   OUTPUT_SIZE: 250,
 
-  MONITOR_INTERVAL: 60000,
-  CACHE_TIME: 40000,
+  // دورة مركزية واحدة للأسواق الخمسة.
+  MONITOR_INTERVAL: 12 * 60 * 1000,
+
+  // تخزين البيانات لتقليل طلبات API.
+  CACHE_TIME: 11 * 60 * 1000,
 
   MIN_ADX: 16,
   MIN_SIGNAL_SCORE: 65,
@@ -71,7 +57,8 @@ const CONFIG = {
   MIN_RETEST_BODY_ATR: 0.20,
   MIN_RETEST_BODY_RATIO: 50,
 
-  MAX_RETEST_AGE: 3,
+  // نافذة أوسع لأن المراقبة كل 12 دقيقة.
+  MAX_RETEST_AGE: 15,
 
   BREAKOUT_BUFFER_ATR: 0.05,
   RETEST_TOLERANCE_ATR: 0.15,
@@ -83,11 +70,9 @@ const CONFIG = {
 
   TRADE_DURATION: "دقيقة واحدة",
 
-  // لا تدخل CALL عند تشبع شديد.
   CALL_RSI_LIMIT: 75,
   CALL_STOCH_LIMIT: 95,
 
-  // لا تدخل PUT عند تشبع شديد.
   PUT_RSI_LIMIT: 25,
   PUT_STOCH_LIMIT: 5
 };
@@ -97,19 +82,15 @@ const CONFIG = {
 // ==========================================
 
 const selectedMarkets = new Map();
-const monitorJobs = new Map();
-const checkingChats = new Set();
+const activeMonitorChats = new Set();
 
-const sentSignalKeys = new Set();
+const sentSignalKeysByChat = new Map();
 const candleCache = new Map();
 
-function addToLimitedSet(set, value, max = 3000) {
-  set.add(value);
-
-  while (set.size > max) {
-    set.delete(set.values().next().value);
-  }
-}
+let monitorTimer = null;
+let globalCycleRunning = false;
+let lastCycleTime = null;
+let lastCycleError = null;
 
 function getSelectedMarket(chatId) {
   return selectedMarkets.get(String(chatId)) || "GOLD";
@@ -119,9 +100,30 @@ function setSelectedMarket(chatId, marketKey) {
   selectedMarkets.set(String(chatId), marketKey);
 }
 
+function getChatSignalSet(chatId) {
+  const key = String(chatId);
+
+  if (!sentSignalKeysByChat.has(key)) {
+    sentSignalKeysByChat.set(key, new Set());
+  }
+
+  return sentSignalKeysByChat.get(key);
+}
+
+function addToLimitedSet(set, value, max = 3000) {
+  set.add(value);
+
+  while (set.size > max) {
+    set.delete(set.values().next().value);
+  }
+}
+
 function round(value, digits = 5) {
-  if (value === null || value === undefined ||
-      !Number.isFinite(Number(value))) {
+  if (
+    value === null ||
+    value === undefined ||
+    !Number.isFinite(Number(value))
+  ) {
     return "غير متاح";
   }
 
@@ -142,7 +144,6 @@ function calculateEMA(values, period) {
   if (values.length < period) return null;
 
   const multiplier = 2 / (period + 1);
-
   let ema = average(values.slice(0, period));
 
   for (let i = period; i < values.length; i++) {
@@ -186,7 +187,6 @@ function calculateRSI(values, period = 14) {
   if (avgGain === 0) return 0;
 
   const rs = avgGain / avgLoss;
-
   return 100 - 100 / (1 + rs);
 }
 
@@ -374,7 +374,6 @@ function calculateBollinger(candles, period = 20) {
 
 function getPivotLevels(candles) {
   const levels = [];
-
   const left = 2;
   const right = 2;
 
@@ -446,7 +445,7 @@ function calculateSupportResistance(candles) {
 }
 
 // ==========================================
-// 7. شمعة إعادة الاختبار
+// 7. فحص شمعة إعادة الاختبار
 // ==========================================
 
 function checkRetestCandle(candle, direction, atr) {
@@ -475,7 +474,7 @@ function checkRetestCandle(candle, direction, atr) {
 }
 
 // ==========================================
-// 8. كاشف الاختراق وإعادة الاختبار
+// 8. كشف الاختراق وإعادة الاختبار
 // ==========================================
 
 function detectBreakoutRetest(candles, atr) {
@@ -532,11 +531,8 @@ function detectBreakoutRetest(candles, atr) {
     );
 
     for (const level of knownLevels) {
-      const buffer =
-        atr * CONFIG.BREAKOUT_BUFFER_ATR;
-
-      const tolerance =
-        atr * CONFIG.RETEST_TOLERANCE_ATR;
+      const buffer = atr * CONFIG.BREAKOUT_BUFFER_ATR;
+      const tolerance = atr * CONFIG.RETEST_TOLERANCE_ATR;
 
       let direction;
       let levelType;
@@ -645,7 +641,7 @@ function detectBreakoutRetest(candles, atr) {
         reason = "فشل الاختراق وعاد السعر خلف المستوى";
       } else if (!retestTouch) {
         status = "WAITING_FOR_RETEST";
-        reason = "اختراق مؤكد؛ ننتظر ملامسة المستوى";
+        reason = "اختراق مرصود؛ ننتظر إعادة الاختبار";
       } else if (!checks.entryDistance) {
         status = "CANCELLED_DISTANCE";
         reason =
@@ -657,10 +653,10 @@ function detectBreakoutRetest(candles, atr) {
         checks.age
       ) {
         status = "VALID_RETEST";
-        reason = "إعادة الاختبار مستوفية لشروط الدخول";
+        reason = "إعادة الاختبار مستوفية للشروط";
       } else {
         status = "RETEST_IN_PROGRESS";
-        reason = "الاختبار ناجح جزئياً وننتظر تأكيد الشمعة";
+        reason = "إعادة الاختبار قيد التحقق";
       }
 
       const key =
@@ -693,10 +689,7 @@ function detectBreakoutRetest(candles, atr) {
   if (!candidates.length) return empty;
 
   candidates.sort((a, b) => {
-    if (a.age !== b.age) {
-      return a.age - b.age;
-    }
-
+    if (a.age !== b.age) return a.age - b.age;
     return a.distance - b.distance;
   });
 
@@ -732,92 +725,60 @@ function calculateIndicators(candles) {
 }
 
 // ==========================================
-// 10. التقييم الفني المستقل عن الدخول
+// 10. التقييم الفني المستقل
 // ==========================================
 
-function calculateSignalScore(direction, indicators, setup) {
+function calculateSignalScore(direction, indicators) {
   const bullish = direction === "CALL";
   const i = indicators;
 
   let score = 0;
 
-  // EMA 9 / EMA 21
   if (
     bullish
       ? i.ema9 > i.ema21
       : i.ema9 < i.ema21
-  ) {
-    score += 15;
-  }
+  ) score += 15;
 
-  // EMA 21 / EMA 50
   if (
     bullish
       ? i.ema21 > i.ema50
       : i.ema21 < i.ema50
-  ) {
-    score += 10;
-  }
+  ) score += 10;
 
-  // الاتجاه المتوسط
   if (
     bullish
       ? i.ema50 > i.ema200
       : i.ema50 < i.ema200
-  ) {
-    score += 10;
-  }
+  ) score += 10;
 
-  // RSI
   if (
     bullish
       ? i.rsi >= 50 && i.rsi < 70
       : i.rsi <= 50 && i.rsi > 30
-  ) {
-    score += 10;
-  }
+  ) score += 10;
 
-  // ADX
-  if (i.adx >= 20) {
-    score += 10;
-  } else if (i.adx >= CONFIG.MIN_ADX) {
-    score += 6;
-  }
+  if (i.adx >= 20) score += 10;
+  else if (i.adx >= CONFIG.MIN_ADX) score += 6;
 
-  // DI
   if (
     bullish
       ? i.plusDI > i.minusDI
       : i.minusDI > i.plusDI
-  ) {
-    score += 10;
-  }
+  ) score += 10;
 
-  // Stochastic
   if (
     bullish
       ? i.stochastic.k > i.stochastic.d
       : i.stochastic.k < i.stochastic.d
-  ) {
-    score += 5;
-  }
+  ) score += 5;
 
-  if (setup?.candleCheck?.validDirection) score += 10;
-  if (setup?.candleCheck?.validBody) score += 8;
-  if (setup?.candleCheck?.validRatio) score += 5;
-
-  if (
-    setup?.checks?.breakout &&
-    setup?.checks?.retestTouch
-  ) {
-    score += 7;
-  }
-
-  return Math.min(100, score);
+  // تحويل مجموع النقاط إلى مقياس من 100.
+  return Math.round((score / 70) * 100);
 }
 
 // ==========================================
-// 11. جلب البيانات مع التخزين المؤقت
+// 11. جلب البيانات والتخزين المؤقت
 // ==========================================
 
 async function getCandles(marketKey) {
@@ -875,7 +836,7 @@ async function getCandles(marketKey) {
     )
     .reverse();
 
-  // حذف الشمعة غير المكتملة.
+  // حذف آخر شمعة باعتبارها غير مكتملة.
   candles.pop();
 
   if (candles.length < 220) {
@@ -917,7 +878,6 @@ function analyzeMarket(marketKey, candles) {
   );
 
   const latest = candles[candles.length - 1];
-
   const previousCandles = candles.slice(-16, -1);
 
   const averageTR = average(
@@ -939,22 +899,17 @@ function analyzeMarket(marketKey, candles) {
 
   const narrowRange =
     rangeWidth !== null &&
-    rangeWidth <=
-      indicators.atr * CONFIG.NARROW_RANGE_ATR;
+    rangeWidth <= indicators.atr * CONFIG.NARROW_RANGE_ATR;
 
-  // تقييم الاتجاه حتى لو لم تكتمل نقطة الدخول.
-  const detectedDirection = setup.detectedDirection;
-
+  // الدرجات الفنية لا تعتمد على شروط إعادة الاختبار.
   const callScore = calculateSignalScore(
     "CALL",
-    indicators,
-    detectedDirection === "CALL" ? setup : null
+    indicators
   );
 
   const putScore = calculateSignalScore(
     "PUT",
-    indicators,
-    detectedDirection === "PUT" ? setup : null
+    indicators
   );
 
   const blocks = [];
@@ -975,22 +930,13 @@ function analyzeMarket(marketKey, candles) {
     blocks.push(setup.reason);
   }
 
-  let callBlocked = false;
-  let putBlocked = false;
-
-  if (
+  const callBlocked =
     indicators.rsi >= CONFIG.CALL_RSI_LIMIT ||
-    indicators.stochastic.k >= CONFIG.CALL_STOCH_LIMIT
-  ) {
-    callBlocked = true;
-  }
+    indicators.stochastic.k >= CONFIG.CALL_STOCH_LIMIT;
 
-  if (
+  const putBlocked =
     indicators.rsi <= CONFIG.PUT_RSI_LIMIT ||
-    indicators.stochastic.k <= CONFIG.PUT_STOCH_LIMIT
-  ) {
-    putBlocked = true;
-  }
+    indicators.stochastic.k <= CONFIG.PUT_STOCH_LIMIT;
 
   if (setup.detectedDirection === "CALL" && callBlocked) {
     blocks.push("تشبع شرائي مرتفع");
@@ -1000,7 +946,7 @@ function analyzeMarket(marketKey, candles) {
     blocks.push("تشبع بيعي مرتفع");
   }
 
-  // الحماية من الدخول أمام مقاومة أو دعم قريب.
+  // فحص المستوى المعاكس.
   let oppositeLevelBlocked = false;
 
   if (
@@ -1182,11 +1128,12 @@ function buildReport(result) {
     "📊 التقييم الفني المستقل",
     `درجة CALL: ${result.callScore}/100`,
     `درجة PUT: ${result.putScore}/100`,
-    `درجة الاتجاه المرصود: ${setup.detectedDirection === "CALL"
-      ? result.callScore
-      : setup.detectedDirection === "PUT"
-        ? result.putScore
-        : Math.max(result.callScore, result.putScore)
+    `درجة الاتجاه المرصود: ${
+      setup.detectedDirection === "CALL"
+        ? result.callScore
+        : setup.detectedDirection === "PUT"
+          ? result.putScore
+          : Math.max(result.callScore, result.putScore)
     }/100`,
     "",
     `📢 النتيجة: ${status}`
@@ -1212,6 +1159,7 @@ function buildReport(result) {
     "",
     "المصدر: Twelve Data",
     "فاصل البيانات: دقيقة واحدة",
+    "دورة المراقبة: 12 دقيقة تقريباً",
     "ملاحظة: لا تمثل نتيجة التحليل ضماناً للربح."
   );
 
@@ -1219,17 +1167,13 @@ function buildReport(result) {
 }
 
 // ==========================================
-// 14. إرسال تحليل سوق واحد
+// 14. التحليل اليدوي
 // ==========================================
 
 async function sendAnalysis(chatId, marketKey) {
   try {
     const candles = await getCandles(marketKey);
-
-    const result = analyzeMarket(
-      marketKey,
-      candles
-    );
+    const result = analyzeMarket(marketKey, candles);
 
     await bot.sendMessage(
       chatId,
@@ -1253,18 +1197,19 @@ async function sendAnalysis(chatId, marketKey) {
 }
 
 // ==========================================
-// 15. إرسال إشارة جديدة
+// 15. إرسال إشارة مستقلة لكل محادثة
 // ==========================================
 
 async function sendSignal(chatId, result) {
   const setupKey = result.setup.key;
 
-  if (!setupKey || sentSignalKeys.has(setupKey)) {
+  if (!setupKey) return false;
+
+  const sentKeys = getChatSignalSet(chatId);
+
+  if (sentKeys.has(setupKey)) {
     return false;
   }
-
-  // منع تكرار الإشارة نفسها.
-  addToLimitedSet(sentSignalKeys, setupKey);
 
   const i = result.indicators;
 
@@ -1287,34 +1232,41 @@ async function sendSignal(chatId, result) {
 
   try {
     await bot.sendMessage(chatId, message);
+
+    addToLimitedSet(sentKeys, setupKey);
     return true;
   } catch (error) {
-    console.error("Signal sending error:", error.message);
+    console.error(
+      `Signal sending error ${chatId}:`,
+      error.message
+    );
+
     return false;
   }
 }
 
 // ==========================================
-// 16. دورة مراقبة الأسواق الخمسة
+// 16. دورة مراقبة مركزية للأسواق الخمسة
 // ==========================================
 
-async function monitorAllMarkets(chatId) {
-  const chatKey = String(chatId);
+async function monitorAllMarkets() {
+  if (globalCycleRunning) return;
 
-  if (checkingChats.has(chatKey)) return;
+  if (activeMonitorChats.size === 0) return;
 
-  checkingChats.add(chatKey);
+  globalCycleRunning = true;
+  lastCycleError = null;
 
   try {
-    let signalCount = 0;
+    console.log("Starting central market monitoring cycle.");
 
-    // تحليل كل سوق بصورة مستقلة.
+    let totalSignals = 0;
+
     for (const marketKey of MARKET_KEYS) {
-      const job = monitorJobs.get(chatKey);
-
-      if (!job || !job.active) break;
+      if (activeMonitorChats.size === 0) break;
 
       try {
+        // طلب واحد لكل سوق، والنتيجة مشتركة بين المستخدمين.
         const candles = await getCandles(marketKey);
 
         const result = analyzeMarket(
@@ -1327,54 +1279,64 @@ async function monitorAllMarkets(chatId) {
         );
 
         if (result.direction) {
-          const sent = await sendSignal(
-            chatId,
-            result
-          );
+          const chatIds = [...activeMonitorChats];
 
-          if (sent) signalCount++;
+          for (const chatId of chatIds) {
+            if (!activeMonitorChats.has(chatId)) continue;
+
+            const sent = await sendSignal(chatId, result);
+
+            if (sent) totalSignals++;
+          }
         }
       } catch (error) {
         console.error(
           `Monitor error ${marketKey}:`,
           error.message
         );
+
+        lastCycleError =
+          `${marketKey}: ${error.message}`;
       }
     }
 
-    if (signalCount > 0) {
-      console.log(
-        `Monitor cycle completed. Signals: ${signalCount}`
-      );
-    }
+    lastCycleTime = new Date().toISOString();
+
+    console.log(
+      `Monitoring cycle completed. Signals sent: ${totalSignals}`
+    );
   } finally {
-    checkingChats.delete(chatKey);
+    globalCycleRunning = false;
   }
 }
 
 // ==========================================
-// 17. تشغيل المراقبة المستمرة
+// 17. جدولة المراقبة المركزية
 // ==========================================
 
-function scheduleNextCycle(chatId) {
-  const chatKey = String(chatId);
-  const job = monitorJobs.get(chatKey);
+function scheduleNextCycle() {
+  if (monitorTimer) {
+    clearTimeout(monitorTimer);
+    monitorTimer = null;
+  }
 
-  if (!job || !job.active) return;
+  if (activeMonitorChats.size === 0) return;
 
-  job.timer = setTimeout(async () => {
-    if (!job.active) return;
+  monitorTimer = setTimeout(async () => {
+    monitorTimer = null;
 
-    await monitorAllMarkets(chatId);
+    if (activeMonitorChats.size === 0) return;
 
-    scheduleNextCycle(chatId);
+    await monitorAllMarkets();
+
+    scheduleNextCycle();
   }, CONFIG.MONITOR_INTERVAL);
 }
 
 async function startMonitoring(chatId) {
   const chatKey = String(chatId);
 
-  if (monitorJobs.has(chatKey)) {
+  if (activeMonitorChats.has(chatKey)) {
     await bot.sendMessage(
       chatId,
       "المراقبة تعمل بالفعل."
@@ -1382,12 +1344,7 @@ async function startMonitoring(chatId) {
     return;
   }
 
-  const job = {
-    active: true,
-    timer: null
-  };
-
-  monitorJobs.set(chatKey, job);
+  activeMonitorChats.add(chatKey);
 
   await bot.sendMessage(
     chatId,
@@ -1400,36 +1357,37 @@ async function startMonitoring(chatId) {
       ),
       "",
       "فاصل البيانات: دقيقة واحدة",
-      "دورة المراقبة: كل دقيقة تقريباً",
+      "دورة المراقبة: كل 12 دقيقة تقريباً",
       "",
-      "سأرسل لك إشعاراً عند ظهور إشارة مستوفية للشروط.",
-      "استخدم /stopmonitor لإيقاف المراقبة."
+      "تعمل المراقبة المركزية مرة واحدة لجميع المشتركين.",
+      "سأرسل إشعاراً عند ظهور إشارة مستوفية للشروط.",
+      "",
+      "استخدم /stopmonitor لإيقاف مراقبتك."
     ].join("\n")
   );
 
-  // بدء أول دورة مباشرة.
-  await monitorAllMarkets(chatId);
-
-  scheduleNextCycle(chatId);
+  // تشغيل دورة فورية عند بدء أول مشترك.
+  if (activeMonitorChats.size === 1) {
+    await monitorAllMarkets();
+    scheduleNextCycle();
+  }
 }
 
 async function stopMonitoring(chatId) {
   const chatKey = String(chatId);
-  const job = monitorJobs.get(chatKey);
 
-  if (job) {
-    job.active = false;
+  activeMonitorChats.delete(chatKey);
 
-    if (job.timer) {
-      clearTimeout(job.timer);
+  if (activeMonitorChats.size === 0) {
+    if (monitorTimer) {
+      clearTimeout(monitorTimer);
+      monitorTimer = null;
     }
-
-    monitorJobs.delete(chatKey);
   }
 
   await bot.sendMessage(
     chatId,
-    "⏹ تم إيقاف مراقبة الأسواق الخمسة."
+    "⏹ تم إيقاف مراقبتك للأسواق الخمسة."
   );
 }
 
@@ -1437,7 +1395,8 @@ async function stopMonitoring(chatId) {
 // 18. أوامر تيليجرام
 // ==========================================
 
-bot.onText(/\/start/, async msg => {
+// /start
+bot.onText(/^\/start(?:@\w+)?$/, async msg => {
   const chatId = msg.chat.id;
 
   const message = [
@@ -1461,14 +1420,16 @@ bot.onText(/\/start/, async msg => {
   await bot.sendMessage(chatId, message);
 });
 
-bot.onText(/\/myid/, async msg => {
+// /myid
+bot.onText(/^\/myid(?:@\w+)?$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
     `رقم المحادثة:\n${msg.chat.id}`
   );
 });
 
-bot.onText(/\/markets/, async msg => {
+// /markets
+bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
   const chatId = msg.chat.id;
 
   const lines = MARKET_KEYS.map(key =>
@@ -1483,13 +1444,18 @@ bot.onText(/\/markets/, async msg => {
       ...lines,
       "",
       `السوق المحدد: ${getSelectedMarket(chatId)}`,
-      `المراقبة: ${monitorJobs.has(String(chatId)) ? "تعمل" : "متوقفة"}`
+      `المراقبة الخاصة بك: ${
+        activeMonitorChats.has(String(chatId))
+          ? "تعمل"
+          : "متوقفة"
+      }`
     ].join("\n")
   );
 });
 
+// /market أو /market GOLD
 bot.onText(
-  /\/market(?:\s+([A-Za-z0-9]+))?/,
+  /^\/market(?:@\w+)?(?:\s+([A-Za-z0-9]+))?$/,
   async (msg, match) => {
     const chatId = msg.chat.id;
     const key = match[1]?.toUpperCase();
@@ -1519,16 +1485,8 @@ bot.onText(
   }
 );
 
-bot.onText(/\/analyze/, async msg => {
-  const chatId = msg.chat.id;
-
-  await sendAnalysis(
-    chatId,
-    getSelectedMarket(chatId)
-  );
-});
-
-bot.onText(/\/analyzeall/, async msg => {
+// /analyzeall
+bot.onText(/^\/analyzeall(?:@\w+)?$/, async msg => {
   const chatId = msg.chat.id;
 
   await bot.sendMessage(
@@ -1541,15 +1499,28 @@ bot.onText(/\/analyzeall/, async msg => {
   }
 });
 
-bot.onText(/\/startmonitor/, async msg => {
+// /analyze
+bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
+  const chatId = msg.chat.id;
+
+  await sendAnalysis(
+    chatId,
+    getSelectedMarket(chatId)
+  );
+});
+
+// /startmonitor
+bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   await startMonitoring(msg.chat.id);
 });
 
-bot.onText(/\/stopmonitor/, async msg => {
+// /stopmonitor
+bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
   await stopMonitoring(msg.chat.id);
 });
 
-bot.onText(/\/status/, async msg => {
+// /status
+bot.onText(/^\/status(?:@\w+)?$/, async msg => {
   const chatId = msg.chat.id;
 
   await bot.sendMessage(
@@ -1558,13 +1529,21 @@ bot.onText(/\/status/, async msg => {
       "📊 SMART IQ SIGNALS 30",
       "",
       "حالة البوت: يعمل",
-      `حالة المراقبة: ${monitorJobs.has(String(chatId)) ? "تعمل" : "متوقفة"}`,
+      `حالة مراقبتك: ${
+        activeMonitorChats.has(String(chatId))
+          ? "تعمل"
+          : "متوقفة"
+      }`,
+      `عدد المشتركين بالمراقبة: ${activeMonitorChats.size}`,
       "عدد الأسواق: 5",
       "الأسواق: الذهب، اليورو، الجنيه، الين، سولانا",
       "فاصل البيانات: دقيقة واحدة",
+      "دورة المراقبة: 12 دقيقة تقريباً",
       `مدة الصفقة المقترحة: ${CONFIG.TRADE_DURATION}`,
       `الحد الأدنى للتقييم: ${CONFIG.MIN_SIGNAL_SCORE}/100`,
-      `الحد الأدنى ADX: ${CONFIG.MIN_ADX}`
+      `الحد الأدنى ADX: ${CONFIG.MIN_ADX}`,
+      `آخر دورة: ${lastCycleTime || "لم تبدأ بعد"}`,
+      `آخر خطأ: ${lastCycleError || "لا يوجد"}`
     ].join("\n")
   );
 });
@@ -1593,6 +1572,8 @@ process.on("unhandledRejection", error => {
 
 process.on("uncaughtException", error => {
   console.error("Uncaught exception:", error);
+
+  // لا نوقف العملية تلقائياً حتى لا نخفي الخطأ.
 });
 
 // ==========================================
@@ -1605,7 +1586,7 @@ const server = http.createServer((req, res) => {
   });
 
   res.end(
-    "Smart IQ Signals 30 is running. Five-market monitoring enabled."
+    "Smart IQ Signals 30 is running. Five-market central monitoring enabled."
   );
 });
 
@@ -1617,5 +1598,9 @@ server.listen(PORT, "0.0.0.0", () => {
   console.log(
     "Markets:",
     MARKET_KEYS.join(", ")
+  );
+
+  console.log(
+    `Monitoring interval: ${CONFIG.MONITOR_INTERVAL / 60000} minutes`
   );
 });
