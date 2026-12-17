@@ -65,33 +65,25 @@ const pendingEvaluations = new Set();
 
 async function getCandles(marketKey) {
   const market = markets[marketKey];
-
   if (!market) throw new Error("السوق غير موجود.");
 
-  const response = await axios.get(
-    `${API_URL}/time_series`,
-    {
-      params: {
-        symbol: market.symbol,
-        interval: "1min",
-        outputsize: 250,
-        apikey: API_KEY,
-        timezone: "UTC"
-      },
-      timeout: 20000
-    }
-  );
+  const response = await axios.get(`${API_URL}/time_series`, {
+    params: {
+      symbol: market.symbol,
+      interval: "1min",
+      outputsize: 250,
+      apikey: API_KEY,
+      timezone: "UTC"
+    },
+    timeout: 20000
+  });
 
   if (response.data?.status === "error") {
-    throw new Error(
-      response.data.message || "خطأ من Twelve Data."
-    );
+    throw new Error(response.data.message || "خطأ من Twelve Data.");
   }
 
   if (!Array.isArray(response.data?.values)) {
-    throw new Error(
-      response.data?.message || "لم تصل بيانات الشموع."
-    );
+    throw new Error(response.data?.message || "لم تصل بيانات الشموع.");
   }
 
   const candles = response.data.values
@@ -132,21 +124,13 @@ async function getCandles(marketKey) {
 // =====================================
 
 async function getLatestPrice(symbol) {
-  const response = await axios.get(
-    `${API_URL}/price`,
-    {
-      params: {
-        symbol,
-        apikey: API_KEY
-      },
-      timeout: 20000
-    }
-  );
+  const response = await axios.get(`${API_URL}/price`, {
+    params: { symbol, apikey: API_KEY },
+    timeout: 20000
+  });
 
   if (response.data?.status === "error") {
-    throw new Error(
-      response.data.message || "تعذر جلب السعر المباشر."
-    );
+    throw new Error(response.data.message || "تعذر جلب السعر المباشر.");
   }
 
   const price = Number(response.data?.price);
@@ -168,10 +152,7 @@ function calculateEMA(prices, period) {
   }
 
   const multiplier = 2 / (period + 1);
-
-  let ema =
-    prices.slice(0, period).reduce((a, b) => a + b, 0) /
-    period;
+  let ema = prices.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < prices.length; i++) {
     ema = (prices[i] - ema) * multiplier + ema;
@@ -205,17 +186,13 @@ function calculateRSI(prices, period = 14) {
     const change = prices[i] - prices[i - 1];
 
     avgGain =
-      (avgGain * (period - 1) + Math.max(change, 0)) /
-      period;
+      (avgGain * (period - 1) + Math.max(change, 0)) / period;
 
     avgLoss =
-      (avgLoss * (period - 1) + Math.max(-change, 0)) /
-      period;
+      (avgLoss * (period - 1) + Math.max(-change, 0)) / period;
   }
 
-  if (avgLoss === 0) {
-    return avgGain === 0 ? 50 : 100;
-  }
+  if (avgLoss === 0) return avgGain === 0 ? 50 : 100;
 
   const rs = avgGain / avgLoss;
   return 100 - 100 / (1 + rs);
@@ -256,17 +233,9 @@ function calculateADX(candles, period = 14) {
     ));
   }
 
-  let smoothTR = trValues
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0);
-
-  let smoothPlusDM = plusDMValues
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0);
-
-  let smoothMinusDM = minusDMValues
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0);
+  let smoothTR = trValues.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothPlusDM = plusDMValues.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothMinusDM = minusDMValues.slice(0, period).reduce((a, b) => a + b, 0);
 
   const dxValues = [];
 
@@ -289,23 +258,14 @@ function calculateADX(candles, period = 14) {
   dxValues.push(getDX().dx);
 
   for (let i = period; i < trValues.length; i++) {
-    smoothTR =
-      smoothTR - smoothTR / period + trValues[i];
-
-    smoothPlusDM =
-      smoothPlusDM - smoothPlusDM / period +
-      plusDMValues[i];
-
-    smoothMinusDM =
-      smoothMinusDM - smoothMinusDM / period +
-      minusDMValues[i];
+    smoothTR = smoothTR - smoothTR / period + trValues[i];
+    smoothPlusDM = smoothPlusDM - smoothPlusDM / period + plusDMValues[i];
+    smoothMinusDM = smoothMinusDM - smoothMinusDM / period + minusDMValues[i];
 
     dxValues.push(getDX().dx);
   }
 
-  let adx = dxValues
-    .slice(0, period)
-    .reduce((a, b) => a + b, 0) / period;
+  let adx = dxValues.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < dxValues.length; i++) {
     adx = (adx * (period - 1) + dxValues[i]) / period;
@@ -324,12 +284,7 @@ function calculateADX(candles, period = 14) {
 // 7. Stochastic
 // =====================================
 
-function calculateStochastic(
-  candles,
-  period = 14,
-  smoothK = 3,
-  smoothD = 3
-) {
+function calculateStochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
   const rawK = [];
 
   for (let i = period - 1; i < candles.length; i++) {
@@ -340,8 +295,7 @@ function calculateStochastic(
     rawK.push(
       highest === lowest
         ? 50
-        : ((candles[i].close - lowest) /
-            (highest - lowest)) * 100
+        : ((candles[i].close - lowest) / (highest - lowest)) * 100
     );
   }
 
@@ -349,20 +303,14 @@ function calculateStochastic(
 
   for (let i = smoothK - 1; i < rawK.length; i++) {
     const values = rawK.slice(i - smoothK + 1, i + 1);
-
-    kValues.push(
-      values.reduce((a, b) => a + b, 0) / smoothK
-    );
+    kValues.push(values.reduce((a, b) => a + b, 0) / smoothK);
   }
 
   const dValues = [];
 
   for (let i = smoothD - 1; i < kValues.length; i++) {
     const values = kValues.slice(i - smoothD + 1, i + 1);
-
-    dValues.push(
-      values.reduce((a, b) => a + b, 0) / smoothD
-    );
+    dValues.push(values.reduce((a, b) => a + b, 0) / smoothD);
   }
 
   if (kValues.length < 2 || dValues.length < 2) {
@@ -387,18 +335,14 @@ function calculateBollinger(prices, period = 20) {
   }
 
   const values = prices.slice(-period);
+  const middle = values.reduce((a, b) => a + b, 0) / period;
 
-  const middle =
-    values.reduce((a, b) => a + b, 0) / period;
-
-  const variance =
-    values.reduce(
-      (sum, price) => sum + Math.pow(price - middle, 2),
-      0
-    ) / period;
+  const variance = values.reduce(
+    (sum, price) => sum + Math.pow(price - middle, 2),
+    0
+  ) / period;
 
   const deviation = Math.sqrt(variance);
-
   const upper = middle + 2 * deviation;
   const lower = middle - 2 * deviation;
 
@@ -406,9 +350,7 @@ function calculateBollinger(prices, period = 20) {
     upper,
     middle,
     lower,
-    width: middle === 0
-      ? 0
-      : ((upper - lower) / middle) * 100
+    width: middle === 0 ? 0 : ((upper - lower) / middle) * 100
   };
 }
 
@@ -434,9 +376,7 @@ function calculateATR(candles, period = 14) {
     ));
   }
 
-  let atr =
-    ranges.slice(0, period).reduce((a, b) => a + b, 0) /
-    period;
+  let atr = ranges.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
   for (let i = period; i < ranges.length; i++) {
     atr = (atr * (period - 1) + ranges[i]) / period;
@@ -495,24 +435,13 @@ function calculateSupportResistance(candles, price, atr) {
   const below = levels.supports.filter(x => x < price);
   const above = levels.resistances.filter(x => x > price);
 
-  const support = below.length
-    ? Math.max(...below)
-    : null;
+  const support = below.length ? Math.max(...below) : null;
+  const resistance = above.length ? Math.min(...above) : null;
 
-  const resistance = above.length
-    ? Math.min(...above)
-    : null;
+  const threshold = Math.max(atr * 0.35, price * 0.0001);
 
-  const threshold = Math.max(
-    atr * 0.35,
-    price * 0.0001
-  );
-
-  const supportDistance =
-    support === null ? null : price - support;
-
-  const resistanceDistance =
-    resistance === null ? null : resistance - price;
+  const supportDistance = support === null ? null : price - support;
+  const resistanceDistance = resistance === null ? null : resistance - price;
 
   const rangeWidth =
     support !== null && resistance !== null
@@ -535,12 +464,10 @@ function calculateSupportResistance(candles, price, atr) {
     resistanceDistance,
     rangeWidth,
     tightRange,
-
     nearSupport:
       supportDistance !== null &&
       supportDistance >= 0 &&
       supportDistance <= threshold,
-
     nearResistance:
       resistanceDistance !== null &&
       resistanceDistance >= 0 &&
@@ -556,26 +483,18 @@ function checkRetestCandle(candle, atr, direction) {
   const candleRange = candle.high - candle.low;
   const body = Math.abs(candle.close - candle.open);
 
-  const bodyRatio =
-    candleRange > 0 ? body / candleRange : 0;
+  const bodyRatio = candleRange > 0 ? body / candleRange : 0;
 
   const correctDirection =
     direction === "CALL"
       ? candle.close > candle.open
       : candle.close < candle.open;
 
-  const bodyLargeEnough =
-    body >= atr * MIN_RETEST_BODY_ATR;
-
-  const bodyRatioEnough =
-    bodyRatio >= MIN_RETEST_BODY_RATIO;
+  const bodyLargeEnough = body >= atr * MIN_RETEST_BODY_ATR;
+  const bodyRatioEnough = bodyRatio >= MIN_RETEST_BODY_RATIO;
 
   return {
-    strong:
-      correctDirection &&
-      bodyLargeEnough &&
-      bodyRatioEnough,
-
+    strong: correctDirection && bodyLargeEnough && bodyRatioEnough,
     body,
     candleRange,
     bodyRatio,
@@ -634,17 +553,16 @@ function detectBreakoutRetest(candles, atr) {
     latest.close * 0.00005
   );
 
-  const callCandidates = [];
-  const putCandidates = [];
+  // المرشحات الخام قبل التحقق
+  const rawCallCandidates = [];
+  const rawPutCandidates = [];
 
   // اختراق المقاومة صعوداً ثم إعادة اختبارها
   for (const level of structure.resistances) {
     for (let j = recentStart; j < n - 1; j++) {
       const breakout = candles[j];
 
-      if (breakout.close <= level + breakoutBuffer) {
-        continue;
-      }
+      if (breakout.close <= level + breakoutBuffer) continue;
 
       const heldAbove = candles
         .slice(j + 1, n - 1)
@@ -652,26 +570,19 @@ function detectBreakoutRetest(candles, atr) {
 
       if (!heldAbove) continue;
 
-      const touched =
-        latest.low <= level + retestTolerance;
-
+      const touched = latest.low <= level + retestTolerance;
       const closedAbove = latest.close > level;
 
       if (!touched || !closedAbove) continue;
 
       const distance = latest.close - level;
-
       const distanceAllowed =
         distance >= 0 &&
         distance <= atr * MAX_ENTRY_DISTANCE_ATR;
 
-      const candleCheck = checkRetestCandle(
-        latest,
-        atr,
-        "CALL"
-      );
+      const candleCheck = checkRetestCandle(latest, atr, "CALL");
 
-      callCandidates.push({
+      rawCallCandidates.push({
         level,
         breakoutIndex: j,
         breakoutTime: breakout.datetime,
@@ -688,9 +599,7 @@ function detectBreakoutRetest(candles, atr) {
     for (let j = recentStart; j < n - 1; j++) {
       const breakout = candles[j];
 
-      if (breakout.close >= level - breakoutBuffer) {
-        continue;
-      }
+      if (breakout.close >= level - breakoutBuffer) continue;
 
       const heldBelow = candles
         .slice(j + 1, n - 1)
@@ -698,26 +607,19 @@ function detectBreakoutRetest(candles, atr) {
 
       if (!heldBelow) continue;
 
-      const touched =
-        latest.high >= level - retestTolerance;
-
+      const touched = latest.high >= level - retestTolerance;
       const closedBelow = latest.close < level;
 
       if (!touched || !closedBelow) continue;
 
       const distance = level - latest.close;
-
       const distanceAllowed =
         distance >= 0 &&
         distance <= atr * MAX_ENTRY_DISTANCE_ATR;
 
-      const candleCheck = checkRetestCandle(
-        latest,
-        atr,
-        "PUT"
-      );
+      const candleCheck = checkRetestCandle(latest, atr, "PUT");
 
-      putCandidates.push({
+      rawPutCandidates.push({
         level,
         breakoutIndex: j,
         breakoutTime: breakout.datetime,
@@ -729,27 +631,49 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
-  result.callCandidatesCount = callCandidates.length;
-  result.putCandidatesCount = putCandidates.length;
+  // =====================================
+  // التعديل الأساسي:
+  // لا نحتسب إلا المرشحين الذين اجتازوا
+  // المسافة واتجاه الشمعة وحجم الجسم ونسبته.
+  // =====================================
 
+  function isValidCandidate(candidate) {
+    return (
+      candidate.distanceAllowed &&
+      candidate.candleCheck.strong
+    );
+  }
+
+  const validCallCandidates = rawCallCandidates.filter(isValidCandidate);
+  const validPutCandidates = rawPutCandidates.filter(isValidCandidate);
+
+  // العدد يعكس المرشحين الصالحين فقط
+  result.callCandidatesCount = validCallCandidates.length;
+  result.putCandidatesCount = validPutCandidates.length;
+
+  // التعارض فقط عند وجود إعداد صالح في الاتجاهين
   result.conflict =
-    callCandidates.length > 0 &&
-    putCandidates.length > 0;
+    validCallCandidates.length > 0 &&
+    validPutCandidates.length > 0;
 
-  function applyCandidate(target, candidates, direction) {
-    if (!candidates.length) return;
+  function applyCandidate(target, rawCandidates, validCandidates, direction) {
+    if (!rawCandidates.length) return;
 
-    candidates.sort(
+    // إذا وُجد مرشح صالح نختار أحدث مرشح صالح.
+    // إذا لم يوجد صالح نعرض أحدث محاولة فاشلة للتشخيص.
+    const candidatesToUse =
+      validCandidates.length > 0
+        ? validCandidates
+        : rawCandidates;
+
+    candidatesToUse.sort(
       (a, b) => b.breakoutIndex - a.breakoutIndex
     );
 
-    const chosen = candidates[0];
+    const chosen = candidatesToUse[0];
     const check = chosen.candleCheck;
 
-    const confirmed =
-      chosen.distanceAllowed &&
-      check.strong;
-
+    const confirmed = isValidCandidate(chosen);
     const failures = [];
 
     if (!chosen.distanceAllowed) {
@@ -795,9 +719,21 @@ function detectBreakoutRetest(candles, atr) {
       : failures.join("؛ ");
   }
 
-  // الاحتفاظ بتفاصيل كل اتجاه حتى عند وجود تعارض
-  applyCandidate(result.call, callCandidates, "CALL");
-  applyCandidate(result.put, putCandidates, "PUT");
+  // نعرض تفاصيل المحاولات الفاشلة أيضاً،
+  // لكن لا نحتسبها ضمن المرشحين ولا التعارض.
+  applyCandidate(
+    result.call,
+    rawCallCandidates,
+    validCallCandidates,
+    "CALL"
+  );
+
+  applyCandidate(
+    result.put,
+    rawPutCandidates,
+    validPutCandidates,
+    "PUT"
+  );
 
   return result;
 }
@@ -824,8 +760,7 @@ function checkVolatility(candles) {
   const previous = ranges.slice(-15, -1);
 
   const average = previous.length
-    ? previous.reduce((a, b) => a + b, 0) /
-      previous.length
+    ? previous.reduce((a, b) => a + b, 0) / previous.length
     : 0;
 
   return {
@@ -875,7 +810,6 @@ function checkOverboughtOversold(rsi, stochastic) {
     stochastic.k >= CALL_STOCH_MAX ||
     rsi >= CALL_RSI_MAX;
 
-  // تقاطع صاعد مع ارتفاع K
   const bullishStochasticReversal =
     stochastic.previousK <= stochastic.previousD &&
     stochastic.k > stochastic.d &&
@@ -933,7 +867,7 @@ function calculateSignalScores(data) {
     reasons.push("EMA 9 أعلى من EMA 21: اتجاه صاعد");
   } else if (ema9 < ema21) {
     putScore += 20;
-    reasons.push("EMA 9 أسفل من EMA 21: اتجاه هابط");
+    reasons.push("EMA 9 أسفل EMA 21: اتجاه هابط");
   }
 
   if (rsi > 50 && rsi <= 70) {
@@ -1000,6 +934,7 @@ function calculateSignalScores(data) {
     reasons.push("EMA 50/200 يؤكد الاتجاه الهابط");
   }
 
+  // لا تُمنح نقاط الاختراق إلا للإعداد الصالح فعلاً
   if (breakoutRetest.call.confirmed) {
     callScore += 15;
     reasons.push("اختراق المقاومة وإعادة اختبارها اجتازا الفلاتر الجديدة");
@@ -1035,87 +970,61 @@ function buildRejectionDiagnostics(data) {
   const putIssues = [];
 
   if (volatility.blocked) {
-    globalIssues.push(
-      "التذبذب الحالي غير طبيعي مقارنة بالشموع السابقة."
-    );
+    globalIssues.push("التذبذب الحالي غير طبيعي مقارنة بالشموع السابقة.");
   }
 
   if (adx < MIN_ADX) {
-    globalIssues.push(
-      `قوة الاتجاه ADX أقل من الحد المطلوب ${MIN_ADX}.`
-    );
+    globalIssues.push(`قوة الاتجاه ADX أقل من الحد المطلوب ${MIN_ADX}.`);
   }
 
   if (sr.tightRange) {
-    globalIssues.push(
-      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR."
-    );
+    globalIssues.push("نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR.");
   }
 
   if (breakoutRetest.conflict) {
     globalIssues.push(
-      "يوجد تعارض بين مرشحي CALL وPUT؛ تم منع الإشارة."
+      "يوجد إعداد CALL صالح وإعداد PUT صالح في الوقت نفسه؛ تم منع الإشارة."
     );
   }
 
   if (difference < MIN_SCORE_DIFFERENCE) {
-    globalIssues.push(
-      "الفرق بين تقييم CALL وPUT أقل من الحد المطلوب."
-    );
+    globalIssues.push("الفرق بين تقييم CALL وPUT أقل من الحد المطلوب.");
   }
 
   if (Math.max(callScore, putScore) < MIN_SIGNAL_SCORE) {
-    globalIssues.push(
-      `التقييم الأعلى أقل من الحد المطلوب ${MIN_SIGNAL_SCORE}.`
-    );
+    globalIssues.push(`التقييم الأعلى أقل من الحد المطلوب ${MIN_SIGNAL_SCORE}.`);
   }
 
-  // تشخيص CALL
   if (!higherTrend.callAligned) {
-    callIssues.push(
-      "الاتجاه الأكبر لا يؤكد الصعود."
-    );
+    callIssues.push("الاتجاه الأكبر لا يؤكد الصعود.");
   }
 
   if (saturation.callBlocked) {
-    callIssues.push(
-      "CALL ممنوع بسبب التشبع الشرائي."
-    );
+    callIssues.push("CALL ممنوع بسبب التشبع الشرائي.");
   }
 
   if (!breakoutRetest.call.setupFound) {
-    callIssues.push(
-      "لم يتم العثور على اختراق مقاومة وإعادة اختبار."
-    );
+    callIssues.push("لم يتم العثور على اختراق مقاومة وإعادة اختبار.");
   } else if (!breakoutRetest.call.confirmed) {
     callIssues.push(
       `إعداد CALL لم يجتز الفلاتر: ${breakoutRetest.call.failureReason}`
     );
   }
 
-  // تشخيص PUT
   if (!higherTrend.putAligned) {
-    putIssues.push(
-      "الاتجاه الأكبر لا يؤكد الهبوط."
-    );
+    putIssues.push("الاتجاه الأكبر لا يؤكد الهبوط.");
   }
 
   if (saturation.putBlocked) {
-    putIssues.push(
-      "PUT ممنوع بسبب ظهور انعكاس صاعد مؤكد في Stochastic."
-    );
+    putIssues.push("PUT ممنوع بسبب ظهور انعكاس صاعد مؤكد في Stochastic.");
   }
 
   if (saturation.putOversold && !saturation.putBlocked) {
-    putIssues.push(
-      "يوجد تشبع بيعي، لكنه لا يمنع PUT وحده."
-    );
+    putIssues.push("يوجد تشبع بيعي، لكنه لا يمنع PUT وحده.");
   }
 
   if (!breakoutRetest.put.setupFound) {
-    putIssues.push(
-      "لم يتم العثور على كسر دعم وإعادة اختبار."
-    );
+    putIssues.push("لم يتم العثور على كسر دعم وإعادة اختبار.");
   } else if (!breakoutRetest.put.confirmed) {
     putIssues.push(
       `إعداد PUT لم يجتز الفلاتر: ${breakoutRetest.put.failureReason}`
@@ -1135,7 +1044,6 @@ function buildRejectionDiagnostics(data) {
 
 async function analyzeMarket(marketKey) {
   const market = markets[marketKey];
-
   if (!market) throw new Error("السوق غير موجود.");
 
   const candles = await getCandles(marketKey);
@@ -1155,11 +1063,7 @@ async function analyzeMarket(marketKey) {
   const bollinger = calculateBollinger(prices, 20);
   const atr = calculateATR(candles, 14);
 
-  const sr = calculateSupportResistance(
-    candles,
-    currentPrice,
-    atr
-  );
+  const sr = calculateSupportResistance(candles, currentPrice, atr);
 
   const higherTrend = calculateHigherTrend(
     ema50,
@@ -1167,17 +1071,10 @@ async function analyzeMarket(marketKey) {
     currentPrice
   );
 
-  const breakoutRetest = detectBreakoutRetest(
-    candles,
-    atr
-  );
-
+  const breakoutRetest = detectBreakoutRetest(candles, atr);
   const volatility = checkVolatility(candles);
 
-  const saturation = checkOverboughtOversold(
-    rsi,
-    stochastic
-  );
+  const saturation = checkOverboughtOversold(rsi, stochastic);
 
   const scores = calculateSignalScores({
     ema9,
@@ -1201,8 +1098,7 @@ async function analyzeMarket(marketKey) {
   let reason = "الشروط غير مكتملة.";
 
   if (breakoutRetest.conflict) {
-    reason =
-      "تعارض في إعدادَي الاختراق وإعادة الاختبار؛ تم منع الإشارة.";
+    reason = "يوجد إعدادان صالحان متعارضان؛ تم منع الإشارة.";
 
   } else if (volatility.blocked) {
     reason = "تقلب غير طبيعي؛ تم منع الإشارة.";
@@ -1211,8 +1107,7 @@ async function analyzeMarket(marketKey) {
     reason = "قوة الاتجاه ضعيفة حسب ADX.";
 
   } else if (sr.tightRange) {
-    reason =
-      "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR؛ انتظار خروج السعر.";
+    reason = "نطاق الدعم والمقاومة ضيق مقارنة بالتذبذب ATR؛ انتظار خروج السعر.";
 
   } else if (difference < MIN_SCORE_DIFFERENCE) {
     reason = "المؤشرات متعارضة أو متقاربة.";
@@ -1227,16 +1122,14 @@ async function analyzeMarket(marketKey) {
     } else if (saturation.callBlocked) {
       reason = saturation.callReason + " تم منع CALL.";
 
-    } else if (!breakoutRetest.call.setupFound) {
-      reason = "انتظار اختراق المقاومة وإعادة اختبارها.";
-
     } else if (!breakoutRetest.call.confirmed) {
-      reason = breakoutRetest.call.failureReason;
+      reason = breakoutRetest.call.setupFound
+        ? breakoutRetest.call.failureReason
+        : "انتظار اختراق المقاومة وإعادة اختبارها.";
 
     } else {
       signal = "CALL";
-      reason =
-        "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
+      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
     }
 
   } else if (putScore > callScore) {
@@ -1246,11 +1139,10 @@ async function analyzeMarket(marketKey) {
     } else if (saturation.putBlocked) {
       reason = saturation.putReason + " تم منع PUT.";
 
-    } else if (!breakoutRetest.put.setupFound) {
-      reason = "انتظار كسر الدعم وإعادة اختباره.";
-
     } else if (!breakoutRetest.put.confirmed) {
-      reason = breakoutRetest.put.failureReason;
+      reason = breakoutRetest.put.setupFound
+        ? breakoutRetest.put.failureReason
+        : "انتظار كسر الدعم وإعادة اختباره.";
 
     } else {
       signal = "PUT";
@@ -1348,9 +1240,7 @@ function formatAnalysis(r) {
       : "لم يتأكد";
 
   function candleDiagnostics(setup) {
-    if (!setup.setupFound) {
-      return "لا يوجد إعداد لإعادة الاختبار.";
-    }
+    if (!setup.setupFound) return "لا يوجد إعداد لإعادة الاختبار.";
 
     return `
 اتجاه الشمعة:
@@ -1423,13 +1313,15 @@ ${candleDiagnostics(put)}
 
 ━━━━━━━━━━━━━━━━
 
-عدد مرشحي CALL: ${r.breakoutRetest.callCandidatesCount}
-عدد مرشحي PUT: ${r.breakoutRetest.putCandidatesCount}
+عدد مرشحي CALL الصالحين: ${r.breakoutRetest.callCandidatesCount}
+عدد مرشحي PUT الصالحين: ${r.breakoutRetest.putCandidatesCount}
+
+ملاحظة: الأعداد أعلاه لا تشمل المحاولات التي فشلت في فلاتر المسافة أو الشمعة.
 
 حالة التعارض:
 ${r.breakoutRetest.conflict
-  ? "يوجد إعدادان متعارضان؛ تم منع إصدار الإشارة."
-  : "لا يوجد تعارض."}
+  ? "يوجد إعداد CALL صالح وإعداد PUT صالح؛ تم منع إصدار الإشارة."
+  : "لا يوجد تعارض بين إعدادات صالحة."}
 `;
 
   const rangeStatus = r.sr.tightRange
@@ -1521,9 +1413,7 @@ Stochastic أقل من ${CALL_STOCH_MAX} و RSI أقل من ${CALL_RSI_MAX}
 التشبع البيعي وحده لا يمنع الإشارة.
 
 حالة التشبع البيعي:
-${r.saturation.putOversold
-  ? "يوجد تشبع بيعي."
-  : "لا يوجد تشبع بيعي."}
+${r.saturation.putOversold ? "يوجد تشبع بيعي." : "لا يوجد تشبع بيعي."}
 
 الانعكاس الصاعد في Stochastic:
 ${r.saturation.bullishStochasticReversal
@@ -1601,7 +1491,6 @@ async function sendSignalAndTrack(chatId, result, signalKey) {
 
   } catch (error) {
     pendingEvaluations.delete(signalKey);
-
     console.error("Signal tracking start error:", error);
 
     await bot.sendMessage(
@@ -1616,27 +1505,21 @@ async function sendSignalAndTrack(chatId, result, signalKey) {
 
   setTimeout(async () => {
     try {
-      const exitPrice = await getLatestPrice(
-        result.market.symbol
-      );
-
+      const exitPrice = await getLatestPrice(result.market.symbol);
       const difference = exitPrice - entryPrice;
 
       let outcomeText;
 
       if (Math.abs(difference) < 0.00000001) {
         outcomeText = "⚪ متعادلة";
-
       } else if (
         result.signal === "CALL" && difference > 0
       ) {
         outcomeText = "🟢 رابحة تجريبياً";
-
       } else if (
         result.signal === "PUT" && difference < 0
       ) {
         outcomeText = "🟢 رابحة تجريبياً";
-
       } else {
         outcomeText = "🔴 خاسرة تجريبياً";
       }
@@ -1694,7 +1577,6 @@ ${exitPrice.toFixed(5)}
     } finally {
       pendingEvaluations.delete(signalKey);
     }
-
   }, RESULT_WAIT_MS);
 }
 
@@ -1715,17 +1597,9 @@ async function sendAnalysis(chatId) {
       const signalKey =
         `${result.marketKey}_${result.signal}_${result.candleTime}`;
 
-      await sendSignalAndTrack(
-        chatId,
-        result,
-        signalKey
-      );
-
+      await sendSignalAndTrack(chatId, result, signalKey);
     } else {
-      await bot.sendMessage(
-        chatId,
-        formatAnalysis(result)
-      );
+      await bot.sendMessage(chatId, formatAnalysis(result));
     }
 
   } catch (error) {
@@ -1775,10 +1649,7 @@ bot.onText(/^\/analyze(?:@\w+)?$/, async msg => {
 });
 
 bot.onText(/^\/myid(?:@\w+)?$/, async msg => {
-  await bot.sendMessage(
-    msg.chat.id,
-    `رقم المحادثة:\n${msg.chat.id}`
-  );
+  await bot.sendMessage(msg.chat.id, `رقم المحادثة:\n${msg.chat.id}`);
 });
 
 bot.onText(/^\/status(?:@\w+)?$/, async msg => {
@@ -1804,7 +1675,9 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ اختراق بعد إغلاق شمعة مكتملة
 ✅ إعادة اختبار في آخر شمعة مكتملة
 ✅ عرض مستوى الاختراق الفعلي
-✅ الاحتفاظ بتفاصيل التعارض
+✅ احتساب المرشحين الصالحين فقط
+✅ منع التعارض الوهمي بين المرشحين
+✅ الاحتفاظ بتفاصيل المحاولات الفاشلة للتشخيص
 ✅ فلتر ضيق الدعم والمقاومة
 ✅ فلتر المسافة 0.5 ATR
 ✅ تشخيص تفصيلي لقوة شمعة إعادة الاختبار
@@ -1867,7 +1740,6 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 bot.on("callback_query", async query => {
   try {
     const data = query.data || "";
-
     if (!data.startsWith("market_")) return;
 
     const marketKey = data.slice(7);
@@ -1901,10 +1773,7 @@ bot.on("callback_query", async query => {
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
   if (monitorTimer) {
-    return bot.sendMessage(
-      msg.chat.id,
-      "المراقبة تعمل بالفعل."
-    );
+    return bot.sendMessage(msg.chat.id, "المراقبة تعمل بالفعل.");
   }
 
   monitorChatId = msg.chat.id;
@@ -1936,12 +1805,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 
         if (signalKey !== lastSignalKey) {
           lastSignalKey = signalKey;
-
-          await sendSignalAndTrack(
-            destination,
-            result,
-            signalKey
-          );
+          await sendSignalAndTrack(destination, result, signalKey);
         }
       }
 
@@ -1969,7 +1833,6 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
     } finally {
       isChecking = false;
     }
-
   }, MONITOR_INTERVAL);
 });
 
@@ -1985,10 +1848,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
     monitorCount = 0;
   }
 
-  await bot.sendMessage(
-    msg.chat.id,
-    "⏹ تم إيقاف المراقبة."
-  );
+  await bot.sendMessage(msg.chat.id, "⏹ تم إيقاف المراقبة.");
 });
 
 // =====================================
@@ -2005,15 +1865,10 @@ bot.on("error", error => {
 
 bot.getMe()
   .then(info => {
-    console.log(
-      `Telegram bot connected: @${info.username}`
-    );
+    console.log(`Telegram bot connected: @${info.username}`);
   })
   .catch(error => {
-    console.error(
-      "Telegram connection failed:",
-      error.message
-    );
+    console.error("Telegram connection failed:", error.message);
   });
 
 // =====================================
@@ -2029,7 +1884,5 @@ const server = http.createServer((req, res) => {
 });
 
 server.listen(PORT, "0.0.0.0", () => {
-  console.log(
-    `SMART IQ SIGNALS 30 running on port ${PORT}`
-  );
+  console.log(`SMART IQ SIGNALS 30 running on port ${PORT}`);
 });
