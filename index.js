@@ -46,6 +46,17 @@ const MIN_SCORE_DIFFERENCE = 5;
 
 const RANGE_ATR_MULTIPLIER = 1.2;
 
+// الفلاتر الجديدة
+const MAX_ENTRY_DISTANCE_ATR = 0.5;
+const MIN_RETEST_BODY_ATR = 0.2;
+const MIN_RETEST_BODY_RATIO = 0.5;
+
+const CALL_STOCH_MAX = 90;
+const CALL_RSI_MAX = 70;
+
+const PUT_STOCH_MIN = 10;
+const PUT_RSI_MIN = 30;
+
 const RESULT_WAIT_MS = 60000;
 const pendingEvaluations = new Set();
 
@@ -465,15 +476,10 @@ function extractPivotLevels(candles) {
   return { supports, resistances };
 }
 
-// مصدر واحد للمستويات التاريخية
-// يستخدم في حساب الدعم والمقاومة واكتشاف الاختراق
 function getStructureLevels(candles) {
   const n = candles.length;
-
   const recentStart = Math.max(10, n - 9);
-
   const historical = candles.slice(0, recentStart);
-
   const levels = extractPivotLevels(historical);
 
   return {
@@ -544,23 +550,66 @@ function calculateSupportResistance(candles, price, atr) {
 }
 
 // =====================================
-// 11. اختراق وإعادة اختبار بمصدر موحد
+// 11. أدوات فلتر إعادة الاختبار
+// =====================================
+
+// يفحص قوة جسم شمعة إعادة الاختبار واتجاهها
+function checkRetestCandle(candle, atr, direction) {
+  const candleRange = candle.high - candle.low;
+  const body = Math.abs(candle.close - candle.open);
+
+  const bodyRatio =
+    candleRange > 0 ? body / candleRange : 0;
+
+  const correctDirection =
+    direction === "CALL"
+      ? candle.close > candle.open
+      : candle.close < candle.open;
+
+  const bodyLargeEnough =
+    body >= atr * MIN_RETEST_BODY_ATR;
+
+  const bodyRatioEnough =
+    bodyRatio >= MIN_RETEST_BODY_RATIO;
+
+  return {
+    strong:
+      correctDirection &&
+      bodyLargeEnough &&
+      bodyRatioEnough,
+    body,
+    candleRange,
+    bodyRatio,
+    correctDirection,
+    bodyLargeEnough,
+    bodyRatioEnough
+  };
+}
+
+// =====================================
+// 12. اختراق وإعادة اختبار مع الفلاتر
 // =====================================
 
 function detectBreakoutRetest(candles, atr) {
+  const emptySetup = () => ({
+    setupFound: false,
+    confirmed: false,
+    level: null,
+    breakoutTime: null,
+    retestTime: null,
+    distance: null,
+    maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
+    distanceAllowed: false,
+    candleBody: null,
+    candleRange: null,
+    candleBodyRatio: null,
+    candleStrong: false,
+    failureReason: "لم يتم العثور على إعادة اختبار."
+  });
+
   const result = {
-    call: {
-      confirmed: false,
-      level: null,
-      breakoutTime: null,
-      retestTime: null
-    },
-    put: {
-      confirmed: false,
-      level: null,
-      breakoutTime: null,
-      retestTime: null
-    },
+    call: emptySetup(),
+    put: emptySetup(),
     conflict: false
   };
 
@@ -570,7 +619,6 @@ function detectBreakoutRetest(candles, atr) {
 
   const latest = candles[n - 1];
 
-  // استخدام مصدر المستويات نفسه المستخدم في الدعم والمقاومة
   const structure = getStructureLevels(candles);
   const recentStart = structure.recentStart;
 
@@ -588,78 +636,96 @@ function detectBreakoutRetest(candles, atr) {
   const putCandidates = [];
 
   // اختراق المقاومة صعوداً ثم إعادة اختبارها
-  if (latest.close > latest.open) {
-    for (const level of structure.resistances) {
-      for (let j = recentStart; j < n - 1; j++) {
-        const breakout = candles[j];
+  for (const level of structure.resistances) {
+    for (let j = recentStart; j < n - 1; j++) {
+      const breakout = candles[j];
 
-        if (breakout.close <= level + breakoutBuffer) {
-          continue;
-        }
-
-        const heldAbove = candles
-          .slice(j + 1, n - 1)
-          .every(c => c.close > level);
-
-        if (!heldAbove) continue;
-
-        const touched =
-          latest.low <= level + retestTolerance;
-
-        const closedAbove =
-          latest.close > level;
-
-        if (
-          touched &&
-          closedAbove &&
-          breakout.close > level
-        ) {
-          callCandidates.push({
-            level,
-            breakoutIndex: j,
-            breakoutTime: breakout.datetime,
-            retestTime: latest.datetime
-          });
-        }
+      if (breakout.close <= level + breakoutBuffer) {
+        continue;
       }
+
+      const heldAbove = candles
+        .slice(j + 1, n - 1)
+        .every(c => c.close > level);
+
+      if (!heldAbove) continue;
+
+      const touched =
+        latest.low <= level + retestTolerance;
+
+      const closedAbove =
+        latest.close > level;
+
+      if (!touched || !closedAbove) continue;
+
+      const distance = latest.close - level;
+
+      const distanceAllowed =
+        distance >= 0 &&
+        distance <= atr * MAX_ENTRY_DISTANCE_ATR;
+
+      const candleCheck = checkRetestCandle(
+        latest,
+        atr,
+        "CALL"
+      );
+
+      callCandidates.push({
+        level,
+        breakoutIndex: j,
+        breakoutTime: breakout.datetime,
+        retestTime: latest.datetime,
+        distance,
+        distanceAllowed,
+        candleCheck
+      });
     }
   }
 
   // كسر الدعم هبوطاً ثم إعادة اختباره
-  if (latest.close < latest.open) {
-    for (const level of structure.supports) {
-      for (let j = recentStart; j < n - 1; j++) {
-        const breakout = candles[j];
+  for (const level of structure.supports) {
+    for (let j = recentStart; j < n - 1; j++) {
+      const breakout = candles[j];
 
-        if (breakout.close >= level - breakoutBuffer) {
-          continue;
-        }
-
-        const heldBelow = candles
-          .slice(j + 1, n - 1)
-          .every(c => c.close < level);
-
-        if (!heldBelow) continue;
-
-        const touched =
-          latest.high >= level - retestTolerance;
-
-        const closedBelow =
-          latest.close < level;
-
-        if (
-          touched &&
-          closedBelow &&
-          breakout.close < level
-        ) {
-          putCandidates.push({
-            level,
-            breakoutIndex: j,
-            breakoutTime: breakout.datetime,
-            retestTime: latest.datetime
-          });
-        }
+      if (breakout.close >= level - breakoutBuffer) {
+        continue;
       }
+
+      const heldBelow = candles
+        .slice(j + 1, n - 1)
+        .every(c => c.close < level);
+
+      if (!heldBelow) continue;
+
+      const touched =
+        latest.high >= level - retestTolerance;
+
+      const closedBelow =
+        latest.close < level;
+
+      if (!touched || !closedBelow) continue;
+
+      const distance = level - latest.close;
+
+      const distanceAllowed =
+        distance >= 0 &&
+        distance <= atr * MAX_ENTRY_DISTANCE_ATR;
+
+      const candleCheck = checkRetestCandle(
+        latest,
+        atr,
+        "PUT"
+      );
+
+      putCandidates.push({
+        level,
+        breakoutIndex: j,
+        breakoutTime: breakout.datetime,
+        retestTime: latest.datetime,
+        distance,
+        distanceAllowed,
+        candleCheck
+      });
     }
   }
 
@@ -676,11 +742,37 @@ function detectBreakoutRetest(candles, atr) {
 
     const chosen = callCandidates[0];
 
+    const confirmed =
+      chosen.distanceAllowed &&
+      chosen.candleCheck.strong;
+
+    let failureReason = "";
+
+    if (!chosen.distanceAllowed) {
+      failureReason =
+        "السعر ابتعد عن مستوى الاختراق بأكثر من 0.5 ATR.";
+
+    } else if (!chosen.candleCheck.strong) {
+      failureReason =
+        "جسم شمعة إعادة الاختبار ضعيف أو لا يؤكد الصعود.";
+    }
+
     result.call = {
-      confirmed: true,
+      setupFound: true,
+      confirmed,
       level: chosen.level,
       breakoutTime: chosen.breakoutTime,
-      retestTime: chosen.retestTime
+      retestTime: chosen.retestTime,
+      distance: chosen.distance,
+      maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
+      distanceAllowed: chosen.distanceAllowed,
+      candleBody: chosen.candleCheck.body,
+      candleRange: chosen.candleCheck.candleRange,
+      candleBodyRatio: chosen.candleCheck.bodyRatio,
+      candleStrong: chosen.candleCheck.strong,
+      failureReason: confirmed
+        ? "اجتاز فلتر المسافة وقوة الشمعة."
+        : failureReason
     };
   }
 
@@ -691,11 +783,37 @@ function detectBreakoutRetest(candles, atr) {
 
     const chosen = putCandidates[0];
 
+    const confirmed =
+      chosen.distanceAllowed &&
+      chosen.candleCheck.strong;
+
+    let failureReason = "";
+
+    if (!chosen.distanceAllowed) {
+      failureReason =
+        "السعر ابتعد عن مستوى الكسر بأكثر من 0.5 ATR.";
+
+    } else if (!chosen.candleCheck.strong) {
+      failureReason =
+        "جسم شمعة إعادة الاختبار ضعيف أو لا يؤكد الهبوط.";
+    }
+
     result.put = {
-      confirmed: true,
+      setupFound: true,
+      confirmed,
       level: chosen.level,
       breakoutTime: chosen.breakoutTime,
-      retestTime: chosen.retestTime
+      retestTime: chosen.retestTime,
+      distance: chosen.distance,
+      maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
+      distanceAllowed: chosen.distanceAllowed,
+      candleBody: chosen.candleCheck.body,
+      candleRange: chosen.candleCheck.candleRange,
+      candleBodyRatio: chosen.candleCheck.bodyRatio,
+      candleStrong: chosen.candleCheck.strong,
+      failureReason: confirmed
+        ? "اجتاز فلتر المسافة وقوة الشمعة."
+        : failureReason
     };
   }
 
@@ -703,7 +821,7 @@ function detectBreakoutRetest(candles, atr) {
 }
 
 // =====================================
-// 12. فلتر التقلبات
+// 13. فلتر التقلبات
 // =====================================
 
 function checkVolatility(candles) {
@@ -736,7 +854,7 @@ function checkVolatility(candles) {
 }
 
 // =====================================
-// 13. الاتجاه الأكبر EMA 50/200
+// 14. الاتجاه الأكبر EMA 50/200
 // =====================================
 
 function calculateHigherTrend(ema50, ema200, currentPrice) {
@@ -767,7 +885,33 @@ function calculateHigherTrend(ema50, ema200, currentPrice) {
 }
 
 // =====================================
-// 14. تقييم الإشارات
+// 15. فلتر التشبع
+// =====================================
+
+function checkOverboughtOversold(rsi, stochastic) {
+  const callBlocked =
+    stochastic.k >= CALL_STOCH_MAX ||
+    rsi >= CALL_RSI_MAX;
+
+  const putBlocked =
+    stochastic.k <= PUT_STOCH_MIN ||
+    rsi <= PUT_RSI_MIN;
+
+  return {
+    callBlocked,
+    putBlocked,
+    callReason: callBlocked
+      ? `تشبع شرائي: Stochastic ${stochastic.k.toFixed(2)} أو RSI ${rsi.toFixed(2)}.`
+      : "لا يوجد تشبع شرائي شديد.",
+
+    putReason: putBlocked
+      ? `تشبع بيعي: Stochastic ${stochastic.k.toFixed(2)} أو RSI ${rsi.toFixed(2)}.`
+      : "لا يوجد تشبع بيعي شديد."
+  };
+}
+
+// =====================================
+// 16. تقييم الإشارات
 // =====================================
 
 function calculateSignalScores(data) {
@@ -862,19 +1006,19 @@ function calculateSignalScores(data) {
 
   if (breakoutRetest.call.confirmed) {
     callScore += 15;
-    reasons.push("اختراق المقاومة وإعادة اختبارها مؤكد");
+    reasons.push("اختراق المقاومة وإعادة اختبارها اجتازا الفلاتر الجديدة");
   }
 
   if (breakoutRetest.put.confirmed) {
     putScore += 15;
-    reasons.push("كسر الدعم وإعادة اختباره مؤكد");
+    reasons.push("كسر الدعم وإعادة اختباره اجتازا الفلاتر الجديدة");
   }
 
   return { callScore, putScore, reasons };
 }
 
 // =====================================
-// 15. تحليل السوق
+// 17. تحليل السوق
 // =====================================
 
 async function analyzeMarket(marketKey) {
@@ -917,6 +1061,11 @@ async function analyzeMarket(marketKey) {
   );
 
   const volatility = checkVolatility(candles);
+
+  const saturation = checkOverboughtOversold(
+    rsi,
+    stochastic
+  );
 
   const scores = calculateSignalScores({
     ema9,
@@ -961,30 +1110,48 @@ async function analyzeMarket(marketKey) {
     if (!higherTrend.callAligned) {
       reason = "تم منع CALL: الاتجاه الأكبر لا يؤكد الصعود.";
 
-    } else if (!breakoutRetest.call.confirmed) {
+    } else if (saturation.callBlocked) {
+      reason = saturation.callReason + " تم منع CALL.";
+
+    } else if (!breakoutRetest.call.setupFound) {
       reason = "انتظار اختراق المقاومة وإعادة اختبارها.";
 
-    } else if (stochastic.k >= 95 || rsi >= 75) {
-      reason = "تشبع شرائي شديد؛ تم منع CALL.";
+    } else if (!breakoutRetest.call.distanceAllowed) {
+      reason = breakoutRetest.call.failureReason;
+
+    } else if (!breakoutRetest.call.candleStrong) {
+      reason = breakoutRetest.call.failureReason;
+
+    } else if (!breakoutRetest.call.confirmed) {
+      reason = "شروط إعادة الاختبار غير مكتملة.";
 
     } else {
       signal = "CALL";
-      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه.";
+      reason = "اختراق المقاومة وإعادة اختبارها مع توافق الاتجاه واجتياز الفلاتر.";
     }
 
   } else if (putScore > callScore) {
     if (!higherTrend.putAligned) {
       reason = "تم منع PUT: الاتجاه الأكبر لا يؤكد الهبوط.";
 
-    } else if (!breakoutRetest.put.confirmed) {
+    } else if (saturation.putBlocked) {
+      reason = saturation.putReason + " تم منع PUT.";
+
+    } else if (!breakoutRetest.put.setupFound) {
       reason = "انتظار كسر الدعم وإعادة اختباره.";
 
-    } else if (stochastic.k <= 5 || rsi <= 25) {
-      reason = "تشبع بيعي شديد؛ تم منع PUT.";
+    } else if (!breakoutRetest.put.distanceAllowed) {
+      reason = breakoutRetest.put.failureReason;
+
+    } else if (!breakoutRetest.put.candleStrong) {
+      reason = breakoutRetest.put.failureReason;
+
+    } else if (!breakoutRetest.put.confirmed) {
+      reason = "شروط إعادة الاختبار غير مكتملة.";
 
     } else {
       signal = "PUT";
-      reason = "كسر الدعم وإعادة اختباره مع توافق الاتجاه.";
+      reason = "كسر الدعم وإعادة اختباره مع توافق الاتجاه واجتياز الفلاتر.";
     }
   }
 
@@ -1007,6 +1174,7 @@ async function analyzeMarket(marketKey) {
     higherTrend,
     breakoutRetest,
     volatility,
+    saturation,
     callScore,
     putScore,
     difference,
@@ -1022,7 +1190,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 16. تنسيق التقرير
+// 18. تنسيق التقرير
 // =====================================
 
 function formatAnalysis(r) {
@@ -1047,36 +1215,89 @@ function formatAnalysis(r) {
     ? r.reasons.map(x => `• ${x}`).join("\n")
     : "• لا توجد تأكيدات كافية";
 
-  const callStatus = r.breakoutRetest.call.confirmed
-    ? `مؤكد عند ${fmt(r.breakoutRetest.call.level)}`
-    : "لم يتأكد";
+  const call = r.breakoutRetest.call;
+  const put = r.breakoutRetest.put;
 
-  const putStatus = r.breakoutRetest.put.confirmed
-    ? `مؤكد عند ${fmt(r.breakoutRetest.put.level)}`
-    : "لم يتأكد";
+  const callStatus = call.confirmed
+    ? `مؤكد عند ${fmt(call.level)}`
+    : call.setupFound
+      ? `تم العثور على إعادة اختبار لكن لم تجتز الفلاتر: ${call.failureReason}`
+      : "لم يتأكد";
+
+  const putStatus = put.confirmed
+    ? `مؤكد عند ${fmt(put.level)}`
+    : put.setupFound
+      ? `تم العثور على إعادة اختبار لكن لم تجتز الفلاتر: ${put.failureReason}`
+      : "لم يتأكد";
 
   const breakoutDetails = `
 مستوى اختراق المقاومة:
-${r.breakoutRetest.call.confirmed
-  ? fmt(r.breakoutRetest.call.level)
-  : "لا يوجد تأكيد"}
+${call.setupFound ? fmt(call.level) : "لا يوجد تأكيد"}
 
 وقت الاختراق:
-${r.breakoutRetest.call.breakoutTime || "غير متوفر"}
+${call.breakoutTime || "غير متوفر"}
 
 وقت إعادة الاختبار:
-${r.breakoutRetest.call.retestTime || "غير متوفر"}
+${call.retestTime || "غير متوفر"}
+
+المسافة عن مستوى الاختراق:
+${call.distance === null ? "غير متوفر" : fmt(call.distance)}
+
+الحد الأقصى للمسافة:
+${fmt(call.maxDistance)}
+
+فلتر المسافة:
+${call.setupFound
+  ? call.distanceAllowed ? "اجتاز الفلتر" : "لم يجتز الفلتر"
+  : "لا يوجد إعداد"}
+
+قوة جسم شمعة إعادة الاختبار:
+${call.candleBody === null ? "غير متوفر" : fmt(call.candleBody)}
+
+نسبة جسم الشمعة:
+${call.candleBodyRatio === null
+  ? "غير متوفر"
+  : (call.candleBodyRatio * 100).toFixed(1) + "%"}
+
+فلتر قوة الشمعة:
+${call.setupFound
+  ? call.candleStrong ? "اجتاز الفلتر" : "لم يجتز الفلتر"
+  : "لا يوجد إعداد"}
+
+━━━━━━━━━━━━━━━━
 
 مستوى كسر الدعم:
-${r.breakoutRetest.put.confirmed
-  ? fmt(r.breakoutRetest.put.level)
-  : "لا يوجد تأكيد"}
+${put.setupFound ? fmt(put.level) : "لا يوجد تأكيد"}
 
 وقت الكسر:
-${r.breakoutRetest.put.breakoutTime || "غير متوفر"}
+${put.breakoutTime || "غير متوفر"}
 
 وقت إعادة الاختبار:
-${r.breakoutRetest.put.retestTime || "غير متوفر"}
+${put.retestTime || "غير متوفر"}
+
+المسافة عن مستوى الكسر:
+${put.distance === null ? "غير متوفر" : fmt(put.distance)}
+
+الحد الأقصى للمسافة:
+${fmt(put.maxDistance)}
+
+فلتر المسافة:
+${put.setupFound
+  ? put.distanceAllowed ? "اجتاز الفلتر" : "لم يجتز الفلتر"
+  : "لا يوجد إعداد"}
+
+قوة جسم شمعة إعادة الاختبار:
+${put.candleBody === null ? "غير متوفر" : fmt(put.candleBody)}
+
+نسبة جسم الشمعة:
+${put.candleBodyRatio === null
+  ? "غير متوفر"
+  : (put.candleBodyRatio * 100).toFixed(1) + "%"}
+
+فلتر قوة الشمعة:
+${put.setupFound
+  ? put.candleStrong ? "اجتاز الفلتر" : "لم يجتز الفلتر"
+  : "لا يوجد إعداد"}
 `;
 
   const rangeStatus = r.sr.tightRange
@@ -1130,11 +1351,34 @@ ${r.higherTrend.label}
 🔎 اختراق المقاومة وإعادة الاختبار:
 ${callStatus}
 
-🔎 كسر الدعم وإعادة الاختبار:
+🔎 كسر الدعم وإعادة اختباره:
 ${putStatus}
 
 📍 تفاصيل مستويات الاختراق:
 ${breakoutDetails}
+
+━━━━━━━━━━━━━━━━
+
+🛡️ الفلاتر الجديدة:
+
+أقصى مسافة للدخول:
+${MAX_ENTRY_DISTANCE_ATR} ATR
+
+قوة جسم الشمعة:
+${(MIN_RETEST_BODY_RATIO * 100).toFixed(0)}% من طول الشمعة على الأقل
+
+الحد الأدنى لجسم الشمعة:
+${MIN_RETEST_BODY_ATR} ATR
+
+فلتر التشبع الشرائي:
+Stochastic أقل من ${CALL_STOCH_MAX} و RSI أقل من ${CALL_RSI_MAX}
+
+فلتر التشبع البيعي:
+Stochastic أعلى من ${PUT_STOCH_MIN} و RSI أعلى من ${PUT_RSI_MIN}
+
+حالة التشبع:
+CALL: ${r.saturation.callReason}
+PUT: ${r.saturation.putReason}
 
 ━━━━━━━━━━━━━━━━
 
@@ -1165,7 +1409,7 @@ ${reasonList}
 }
 
 // =====================================
-// 17. تقييم الإشارة بعد 60 ثانية
+// 19. تقييم الإشارة بعد 60 ثانية
 // =====================================
 
 async function sendSignalAndTrack(chatId, result, signalKey) {
@@ -1285,7 +1529,7 @@ ${exitPrice.toFixed(5)}
 }
 
 // =====================================
-// 18. إرسال التحليل
+// 20. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -1325,7 +1569,7 @@ async function sendAnalysis(chatId) {
 }
 
 // =====================================
-// 19. أوامر Telegram
+// 21. أوامر Telegram
 // =====================================
 
 bot.on("message", msg => {
@@ -1392,12 +1636,15 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ عرض مستوى الاختراق الفعلي
 ✅ منع التأكيد المتعارض
 ✅ فلتر ضيق الدعم والمقاومة
+✅ فلتر المسافة 0.5 ATR
+✅ فلتر قوة شمعة إعادة الاختبار
+✅ فلتر التشبع الشرائي والبيعي
 ✅ تقييم تلقائي بعد 60 ثانية
   `);
 });
 
 // =====================================
-// 20. قائمة الأسواق
+// 22. قائمة الأسواق
 // =====================================
 
 function getMarketsKeyboard() {
@@ -1442,7 +1689,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 21. اختيار السوق
+// 23. اختيار السوق
 // =====================================
 
 bot.on("callback_query", async query => {
@@ -1477,7 +1724,7 @@ bot.on("callback_query", async query => {
 });
 
 // =====================================
-// 22. بدء المراقبة
+// 24. بدء المراقبة
 // =====================================
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
@@ -1555,7 +1802,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 23. إيقاف المراقبة
+// 25. إيقاف المراقبة
 // =====================================
 
 bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
@@ -1573,7 +1820,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 24. معالجة أخطاء Telegram
+// 26. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
@@ -1598,7 +1845,7 @@ bot.getMe()
   });
 
 // =====================================
-// 25. خادم Render
+// 27. خادم Render
 // =====================================
 
 const server = http.createServer((req, res) => {
