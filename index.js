@@ -46,7 +46,6 @@ const MIN_SCORE_DIFFERENCE = 5;
 
 const RANGE_ATR_MULTIPLIER = 1.2;
 
-// تقييم الإشارة بعد 60 ثانية
 const RESULT_WAIT_MS = 60000;
 const pendingEvaluations = new Set();
 
@@ -437,7 +436,7 @@ function calculateATR(candles, period = 14) {
 }
 
 // =====================================
-// 10. استخراج الدعم والمقاومة
+// 10. استخراج مستويات السوق الموحدة
 // =====================================
 
 function extractPivotLevels(candles) {
@@ -466,15 +465,38 @@ function extractPivotLevels(candles) {
   return { supports, resistances };
 }
 
-function calculateSupportResistance(candles, price, atr) {
-  const historical = candles.slice(0, -2);
+// مصدر واحد للمستويات التاريخية
+// يستخدم في حساب الدعم والمقاومة واكتشاف الاختراق
+function getStructureLevels(candles) {
+  const n = candles.length;
+
+  const recentStart = Math.max(10, n - 9);
+
+  const historical = candles.slice(0, recentStart);
+
   const levels = extractPivotLevels(historical);
+
+  return {
+    supports: levels.supports,
+    resistances: levels.resistances,
+    historicalCount: historical.length,
+    recentStart
+  };
+}
+
+function calculateSupportResistance(candles, price, atr) {
+  const levels = getStructureLevels(candles);
 
   const below = levels.supports.filter(x => x < price);
   const above = levels.resistances.filter(x => x > price);
 
-  const support = below.length ? Math.max(...below) : null;
-  const resistance = above.length ? Math.min(...above) : null;
+  const support = below.length
+    ? Math.max(...below)
+    : null;
+
+  const resistance = above.length
+    ? Math.min(...above)
+    : null;
 
   const threshold = Math.max(
     atr * 0.35,
@@ -502,6 +524,7 @@ function calculateSupportResistance(candles, price, atr) {
     resistance,
     supports: levels.supports,
     resistances: levels.resistances,
+    historicalCount: levels.historicalCount,
     threshold,
     supportDistance,
     resistanceDistance,
@@ -521,7 +544,7 @@ function calculateSupportResistance(candles, price, atr) {
 }
 
 // =====================================
-// 11. اختراق وإعادة اختبار صارمان
+// 11. اختراق وإعادة اختبار بمصدر موحد
 // =====================================
 
 function detectBreakoutRetest(candles, atr) {
@@ -546,10 +569,10 @@ function detectBreakoutRetest(candles, atr) {
   if (n < 30) return result;
 
   const latest = candles[n - 1];
-  const recentStart = Math.max(10, n - 9);
 
-  const historical = candles.slice(0, recentStart);
-  const levels = extractPivotLevels(historical);
+  // استخدام مصدر المستويات نفسه المستخدم في الدعم والمقاومة
+  const structure = getStructureLevels(candles);
+  const recentStart = structure.recentStart;
 
   const breakoutBuffer = Math.max(
     atr * 0.08,
@@ -564,8 +587,9 @@ function detectBreakoutRetest(candles, atr) {
   const callCandidates = [];
   const putCandidates = [];
 
+  // اختراق المقاومة صعوداً ثم إعادة اختبارها
   if (latest.close > latest.open) {
-    for (const level of levels.resistances) {
+    for (const level of structure.resistances) {
       for (let j = recentStart; j < n - 1; j++) {
         const breakout = candles[j];
 
@@ -579,10 +603,17 @@ function detectBreakoutRetest(candles, atr) {
 
         if (!heldAbove) continue;
 
-        const touched = latest.low <= level + retestTolerance;
-        const closedAbove = latest.close > level;
+        const touched =
+          latest.low <= level + retestTolerance;
 
-        if (touched && closedAbove) {
+        const closedAbove =
+          latest.close > level;
+
+        if (
+          touched &&
+          closedAbove &&
+          breakout.close > level
+        ) {
           callCandidates.push({
             level,
             breakoutIndex: j,
@@ -594,8 +625,9 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
+  // كسر الدعم هبوطاً ثم إعادة اختباره
   if (latest.close < latest.open) {
-    for (const level of levels.supports) {
+    for (const level of structure.supports) {
       for (let j = recentStart; j < n - 1; j++) {
         const breakout = candles[j];
 
@@ -609,10 +641,17 @@ function detectBreakoutRetest(candles, atr) {
 
         if (!heldBelow) continue;
 
-        const touched = latest.high >= level - retestTolerance;
-        const closedBelow = latest.close < level;
+        const touched =
+          latest.high >= level - retestTolerance;
 
-        if (touched && closedBelow) {
+        const closedBelow =
+          latest.close < level;
+
+        if (
+          touched &&
+          closedBelow &&
+          breakout.close < level
+        ) {
           putCandidates.push({
             level,
             breakoutIndex: j,
@@ -624,6 +663,7 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
+  // منع التأكيد المتعارض
   if (callCandidates.length && putCandidates.length) {
     result.conflict = true;
     return result;
@@ -1015,6 +1055,30 @@ function formatAnalysis(r) {
     ? `مؤكد عند ${fmt(r.breakoutRetest.put.level)}`
     : "لم يتأكد";
 
+  const breakoutDetails = `
+مستوى اختراق المقاومة:
+${r.breakoutRetest.call.confirmed
+  ? fmt(r.breakoutRetest.call.level)
+  : "لا يوجد تأكيد"}
+
+وقت الاختراق:
+${r.breakoutRetest.call.breakoutTime || "غير متوفر"}
+
+وقت إعادة الاختبار:
+${r.breakoutRetest.call.retestTime || "غير متوفر"}
+
+مستوى كسر الدعم:
+${r.breakoutRetest.put.confirmed
+  ? fmt(r.breakoutRetest.put.level)
+  : "لا يوجد تأكيد"}
+
+وقت الكسر:
+${r.breakoutRetest.put.breakoutTime || "غير متوفر"}
+
+وقت إعادة الاختبار:
+${r.breakoutRetest.put.retestTime || "غير متوفر"}
+`;
+
   const rangeStatus = r.sr.tightRange
     ? "نطاق ضيق - ممنوع إصدار الإشارة"
     : "النطاق غير مصنف ضيقاً";
@@ -1055,6 +1119,9 @@ ATR 14: ${fmt(r.atr)}
 عرض النطاق: ${fmt(r.sr.rangeWidth)}
 فلتر النطاق: ${rangeStatus}
 
+عدد الشموع التاريخية المستخدمة للمستويات:
+${r.sr.historicalCount}
+
 ━━━━━━━━━━━━━━━━
 
 🧭 الاتجاه الأكبر:
@@ -1065,6 +1132,9 @@ ${callStatus}
 
 🔎 كسر الدعم وإعادة الاختبار:
 ${putStatus}
+
+📍 تفاصيل مستويات الاختراق:
+${breakoutDetails}
 
 ━━━━━━━━━━━━━━━━
 
@@ -1095,7 +1165,7 @@ ${reasonList}
 }
 
 // =====================================
-// 17. نظام تقييم الإشارة بعد 60 ثانية
+// 17. تقييم الإشارة بعد 60 ثانية
 // =====================================
 
 async function sendSignalAndTrack(chatId, result, signalKey) {
@@ -1106,7 +1176,6 @@ async function sendSignalAndTrack(chatId, result, signalKey) {
   let entryPrice;
 
   try {
-    // جلب سعر الدخول المباشر
     entryPrice = await getLatestPrice(result.market.symbol);
 
     await bot.sendMessage(
@@ -1131,7 +1200,6 @@ async function sendSignalAndTrack(chatId, result, signalKey) {
     return;
   }
 
-  // الانتظار 60 ثانية
   setTimeout(async () => {
     try {
       const exitPrice = await getLatestPrice(
@@ -1188,7 +1256,7 @@ ${exitPrice.toFixed(5)}
 
 ⚠️ هذه نتيجة مقارنة سعرية تجريبية،
 وليست نتيجة تسوية فعلية لدى منصة التداول.
-      `;
+`;
 
       console.log(
         "Signal evaluation:",
@@ -1318,8 +1386,10 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 التحديثات:
 ✅ ADX بطريقة Wilder
 ✅ EMA 50 و EMA 200
+✅ مصدر موحد لمستويات Pivot
 ✅ اختراق بعد إغلاق شمعة مكتملة
 ✅ إعادة اختبار في آخر شمعة مكتملة
+✅ عرض مستوى الاختراق الفعلي
 ✅ منع التأكيد المتعارض
 ✅ فلتر ضيق الدعم والمقاومة
 ✅ تقييم تلقائي بعد 60 ثانية
