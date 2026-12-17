@@ -563,7 +563,6 @@ function detectBreakoutRetest(candles, atr) {
   const rawCallCandidates = [];
   const rawPutCandidates = [];
 
-  // البحث في آخر 3 شموع قبل شمعة إعادة الاختبار
   const freshnessStart = Math.max(
     recentStart,
     n - 1 - MAX_RETEST_AGE_CANDLES
@@ -701,7 +700,6 @@ function detectBreakoutRetest(candles, atr) {
       failures.push("نسبة الجسم أقل من 50% من طول الشمعة");
     }
 
-    // تمييز فرصة الدخول الفائتة عن إعادة الاختبار الضعيفة
     const entryMissed =
       !chosen.distanceAllowed &&
       check.strong;
@@ -743,7 +741,7 @@ function detectBreakoutRetest(candles, atr) {
         "إعادة الاختبار اجتازت فلاتر المسافة والشمعة والحداثة.";
     } else if (entryMissed) {
       target.failureReason =
-        "الاختراق وإعادة الاختبار صحيحان، لكن السعر ابتعد عن المستوى؛ فرصة الدخول فاتت.";
+        "إعادة الاختبار كانت قوية لكن السعر ابتعد عن المستوى؛ فرصة الدخول فاتت ولا يُنصح بمطاردة السعر.";
     } else {
       target.failureReason = failures.join("؛ ");
     }
@@ -1048,7 +1046,7 @@ function buildRejectionDiagnostics(data) {
     );
   } else if (breakoutRetest.call.entryMissed) {
     callIssues.push(
-      "الاختراق وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت."
+      "الاختراق وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت ولا يُنصح بمطاردة السعر."
     );
   } else if (!breakoutRetest.call.confirmed) {
     callIssues.push(
@@ -1078,7 +1076,7 @@ function buildRejectionDiagnostics(data) {
     );
   } else if (breakoutRetest.put.entryMissed) {
     putIssues.push(
-      "الكسر وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت."
+      "الكسر وإعادة الاختبار ظهرا، لكن السعر ابتعد؛ فرصة الدخول فاتت ولا يُنصح بمطاردة السعر."
     );
   } else if (!breakoutRetest.put.confirmed) {
     putIssues.push(
