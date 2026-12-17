@@ -34,33 +34,24 @@ const MARKETS = {
 const CONFIG = {
   INTERVAL: "1min",
   OUTPUT_SIZE: 250,
-
   MONITOR_INTERVAL: 12 * 60 * 1000,
   CACHE_TIME: 11 * 60 * 1000,
-
   MIN_ADX: 20,
   MIN_SIGNAL_SCORE: 70,
-
   MAX_ENTRY_DISTANCE_ATR: 0.65,
   BREAKOUT_BUFFER_ATR: 0.05,
   RETEST_TOLERANCE_ATR: 0.15,
-
   MIN_RETEST_BODY_ATR: 0.20,
   MIN_RETEST_BODY_RATIO: 50,
-
   MAX_RETEST_AGE: 15,
   MAX_BREAKOUT_AGE: 20,
-
   MAX_VOLATILITY_MULTIPLIER: 2.5,
   PIVOT_LEFT: 3,
   PIVOT_RIGHT: 3,
-
   TRADE_DURATION_SECONDS: 60,
   TRADE_DURATION: "دقيقة واحدة",
-
   RSI_OVERBOUGHT: 72,
   RSI_OVERSOLD: 28,
-
   MAX_SENT_KEYS: 500,
   RESULT_CHECK_INTERVAL: 15000
 };
@@ -74,7 +65,6 @@ const monitorSubscribers = new Set();
 const marketCache = new Map();
 const inFlightRequests = new Map();
 const sentSignalKeys = new Map();
-
 const pendingTrades = new Map();
 const signalLocks = new Set();
 
@@ -111,11 +101,7 @@ function getMarketKey(chatId) {
 
 function getChatSentKeys(chatId) {
   const id = String(chatId);
-
-  if (!sentSignalKeys.has(id)) {
-    sentSignalKeys.set(id, new Set());
-  }
-
+  if (!sentSignalKeys.has(id)) sentSignalKeys.set(id, new Set());
   return sentSignalKeys.get(id);
 }
 
@@ -165,206 +151,286 @@ function makeSignalKey(marketKey, setupKey) {
 }
 
 // ======================================================
-// 4. SUPABASE REST CONNECTION
+// 4. الاتصال بقاعدة بيانات Supabase
 // ======================================================
-
-const SUPABASE_ENABLED = Boolean(
-  SUPABASE_URL && SUPABASE_SECRET_KEY
-);
 
 function supabaseHeaders(extra = {}) {
   return {
     apikey: SUPABASE_SECRET_KEY,
-    Authorization: `Bearer ${SUPABASE_SECRET_KEY}`,
     "Content-Type": "application/json",
     ...extra
   };
 }
 
-async function supabaseInsert(payload) {
+async function supabaseInsert(table, data) {
   if (!SUPABASE_ENABLED) {
-    throw new Error("Supabase environment variables are missing");
+    return {
+      success: false,
+      message: "Supabase غير مهيأة"
+    };
   }
 
-  const response = await axios.post(
-    `${SUPABASE_URL}/rest/v1/trade_results`,
-    payload,
-    {
-      headers: supabaseHeaders({
-        Prefer: "return=representation"
-      }),
-      timeout: 20000
-    }
-  );
+  try {
+    const response = await axios.post(
+      `${SUPABASE_URL}/rest/v1/${table}`,
+      data,
+      {
+        headers: supabaseHeaders({
+          Prefer: "return=representation"
+        }),
+        timeout: 15000
+      }
+    );
 
-  return response.data;
+    return {
+      success: true,
+      data: response.data
+    };
+  } catch (error) {
+    console.error(
+      "Supabase Insert Error:",
+      error.response?.data || error.message
+    );
+
+    return {
+      success: false,
+      error: error.response?.data || error.message
+    };
+  }
 }
 
-async function supabaseUpdate(chatId, signalKey, payload) {
+async function supabaseUpdate(table, filters, data) {
   if (!SUPABASE_ENABLED) {
-    throw new Error("Supabase is not configured");
+    return {
+      success: false,
+      message: "Supabase غير مهيأة"
+    };
   }
 
-  const params = new URLSearchParams();
-  params.set("Chat-id", `eq.${chatId}`);
-  params.set("Signal-key", `eq.${signalKey}`);
+  try {
+    const params = new URLSearchParams();
 
-  const response = await axios.patch(
-    `${SUPABASE_URL}/rest/v1/trade_results?${params.toString()}`,
-    payload,
-    {
-      headers: supabaseHeaders({
-        Prefer: "return=representation"
-      }),
-      timeout: 20000
+    for (const [key, value] of Object.entries(filters)) {
+      params.append(key, `eq.${value}`);
     }
-  );
 
-  return response.data;
+    const response = await axios.patch(
+      `${SUPABASE_URL}/rest/v1/${table}?${params.toString()}`,
+      data,
+      {
+        headers: supabaseHeaders({
+          Prefer: "return=representation"
+        }),
+        timeout: 15000
+      }
+    );
+
+    return {
+      success: true,
+      data: response.data
+    };
+  } catch (error) {
+    console.error(
+      "Supabase Update Error:",
+      error.response?.data || error.message
+    );
+
+    return {
+      success: false,
+      error: error.response?.data || error.message
+    };
+  }
 }
 
-async function supabaseGet(paramsObject = {}) {
+async function supabaseGet(table, filters = {}) {
   if (!SUPABASE_ENABLED) {
-    throw new Error("Supabase is not configured");
+    return {
+      success: false,
+      data: []
+    };
   }
 
-  const params = new URLSearchParams();
+  try {
+    const params = new URLSearchParams();
 
-  for (const [key, value] of Object.entries(paramsObject)) {
-    params.set(key, value);
-  }
+    params.append("select", "*");
 
-  const response = await axios.get(
-    `${SUPABASE_URL}/rest/v1/trade_results?${params.toString()}`,
-    {
-      headers: supabaseHeaders(),
-      timeout: 20000
+    for (const [key, value] of Object.entries(filters)) {
+      params.append(key, value);
     }
-  );
 
-  return response.data;
+    const response = await axios.get(
+      `${SUPABASE_URL}/rest/v1/${table}?${params.toString()}`,
+      {
+        headers: supabaseHeaders(),
+        timeout: 15000
+      }
+    );
+
+    return {
+      success: true,
+      data: response.data
+    };
+  } catch (error) {
+    console.error(
+      "Supabase Get Error:",
+      error.response?.data || error.message
+    );
+
+    return {
+      success: false,
+      data: [],
+      error: error.response?.data || error.message
+    };
+  }
 }
+
 
 // ======================================================
-// 5. TWELVE DATA CANDLES
+// 5. جلب الشموع من Twelve Data
 // ======================================================
+
+const candleCacheV2 = new Map();
+const candleRequestsV2 = new Map();
+
+const CANDLE_CACHE_DURATION = 11 * 60 * 1000;
 
 async function getCandles(marketKey, forceRefresh = false) {
   const market = MARKETS[marketKey];
 
-  if (!market) throw new Error("سوق غير معروف");
-
-  const cached = marketCache.get(marketKey);
-
-  if (
-    !forceRefresh &&
-    cached &&
-    Date.now() - cached.time < CONFIG.CACHE_TIME
-  ) {
-    return cached.candles;
+  if (!market) {
+    throw new Error(`السوق غير موجود: ${marketKey}`);
   }
 
-  if (inFlightRequests.has(marketKey)) {
-    return inFlightRequests.get(marketKey);
+  const symbol = market.symbol;
+  const cacheKey = `${symbol}_1min`;
+
+  if (!forceRefresh) {
+    const cached = candleCacheV2.get(cacheKey);
+
+    if (
+      cached &&
+      Date.now() - cached.timestamp < CANDLE_CACHE_DURATION
+    ) {
+      return cached.data;
+    }
+
+    if (candleRequestsV2.has(cacheKey)) {
+      return candleRequestsV2.get(cacheKey);
+    }
   }
 
-  const request = (async () => {
+  const requestPromise = (async () => {
     try {
-      const response = await axios.get(`${API_URL}/time_series`, {
-        params: {
-          symbol: market.symbol,
-          interval: CONFIG.INTERVAL,
-          outputsize: CONFIG.OUTPUT_SIZE,
-          timezone: "UTC",
-          apikey: TWELVE_DATA_API_KEY
-        },
-        timeout: 20000
-      });
-
-      const data = response.data;
+      const response = await axios.get(
+        "https://api.twelvedata.com/time_series",
+        {
+          params: {
+            symbol,
+            interval: "1min",
+            outputsize: 250,
+            timezone: "UTC",
+            apikey: TWELVE_DATA_API_KEY
+          },
+          timeout: 20000
+        }
+      );
 
       if (
-        data.status === "error" ||
-        data.code ||
-        !Array.isArray(data.values)
+        !response.data ||
+        !Array.isArray(response.data.values)
       ) {
-        throw new Error(data.message || "تعذر الحصول على بيانات السوق");
+        throw new Error(
+          response.data?.message ||
+          response.data?.code ||
+          "لم تصل بيانات الشموع من Twelve Data"
+        );
       }
 
-      const now = Date.now();
-      const candleDuration = 60 * 1000;
-
-      const candles = data.values
+      const values = response.data.values
         .map(item => ({
-          time: parseUtcDate(item.datetime),
-          datetime: item.datetime,
+          time: item.datetime,
           open: Number(item.open),
           high: Number(item.high),
           low: Number(item.low),
           close: Number(item.close),
           volume: Number(item.volume || 0)
         }))
-        .filter(c =>
-          Number.isFinite(c.time) &&
-          Number.isFinite(c.open) &&
-          Number.isFinite(c.high) &&
-          Number.isFinite(c.low) &&
-          Number.isFinite(c.close) &&
-          c.high >= c.low &&
-          c.high >= Math.max(c.open, c.close) &&
-          c.low <= Math.min(c.open, c.close) &&
-          c.time + candleDuration <= now
+        .filter(candle =>
+          Number.isFinite(candle.open) &&
+          Number.isFinite(candle.high) &&
+          Number.isFinite(candle.low) &&
+          Number.isFinite(candle.close) &&
+          candle.open > 0 &&
+          candle.high > 0 &&
+          candle.low > 0 &&
+          candle.close > 0
         )
-        .sort((a, b) => a.time - b.time);
+        .reverse();
 
-      const unique = [];
-      const seen = new Set();
-
-      for (const candle of candles) {
-        if (!seen.has(candle.time)) {
-          seen.add(candle.time);
-          unique.push(candle);
-        }
+      if (values.length < 2) {
+        throw new Error("عدد الشموع المستلمة غير كافٍ");
       }
 
-      if (unique.length < 100) {
-        throw new Error(`عدد الشموع المكتملة غير كافٍ: ${unique.length}`);
+      // استبعاد الشمعة الحالية غير المكتملة
+      const completedCandles = values.slice(0, -1);
+
+      if (completedCandles.length < 100) {
+        throw new Error(
+          `عدد الشموع المكتملة غير كافٍ: ${completedCandles.length}`
+        );
       }
 
-      marketCache.set(marketKey, {
-        time: Date.now(),
-        candles: unique
+      candleCacheV2.set(cacheKey, {
+        timestamp: Date.now(),
+        data: completedCandles
       });
 
-      return unique;
+      return completedCandles;
+
+    } catch (error) {
+      console.error(
+        `Twelve Data Error (${symbol}):`,
+        error.response?.data || error.message
+      );
+
+      throw error;
     } finally {
-      inFlightRequests.delete(marketKey);
+      candleRequestsV2.delete(cacheKey);
     }
   })();
 
-  inFlightRequests.set(marketKey, request);
-  return request;
+  candleRequestsV2.set(cacheKey, requestPromise);
+
+  return requestPromise;
 }
 
 // ======================================================
-// 6. TECHNICAL INDICATORS
+// 6. حساب المؤشرات الفنية
 // ======================================================
 
-function ema(values, period) {
-  if (values.length < period) return null;
-
-  const multiplier = 2 / (period + 1);
-  let result = average(values.slice(0, period));
-
-  for (let i = period; i < values.length; i++) {
-    result = (values[i] - result) * multiplier + result;
+function calculateEMA(values, period) {
+  if (!Array.isArray(values) || values.length < period) {
+    return null;
   }
 
-  return result;
+  const multiplier = 2 / (period + 1);
+
+  let ema = values
+    .slice(0, period)
+    .reduce((sum, value) => sum + value, 0) / period;
+
+  for (let i = period; i < values.length; i++) {
+    ema = (values[i] - ema) * multiplier + ema;
+  }
+
+  return ema;
 }
 
 function calculateRSI(values, period = 14) {
-  if (values.length <= period) return null;
+  if (!Array.isArray(values) || values.length <= period) {
+    return null;
+  }
 
   let gains = 0;
   let losses = 0;
@@ -376,57 +442,71 @@ function calculateRSI(values, period = 14) {
     else losses += Math.abs(change);
   }
 
-  let avgGain = gains / period;
-  let avgLoss = losses / period;
+  let averageGain = gains / period;
+  let averageLoss = losses / period;
 
   for (let i = period + 1; i < values.length; i++) {
     const change = values[i] - values[i - 1];
 
-    avgGain = (
-      avgGain * (period - 1) + Math.max(change, 0)
-    ) / period;
+    const gain = Math.max(change, 0);
+    const loss = Math.max(-change, 0);
 
-    avgLoss = (
-      avgLoss * (period - 1) + Math.max(-change, 0)
-    ) / period;
+    averageGain =
+      (averageGain * (period - 1) + gain) / period;
+
+    averageLoss =
+      (averageLoss * (period - 1) + loss) / period;
   }
 
-  if (avgLoss === 0) return 100;
+  if (averageLoss === 0) return 100;
 
-  return 100 - 100 / (1 + avgGain / avgLoss);
+  const rs = averageGain / averageLoss;
+
+  return 100 - 100 / (1 + rs);
 }
 
 function calculateATR(candles, period = 14) {
-  if (candles.length <= period) return null;
+  if (!Array.isArray(candles) || candles.length <= period) {
+    return null;
+  }
 
-  const trs = [];
+  const trueRanges = [];
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
     const previous = candles[i - 1];
 
-    trs.push(Math.max(
-      current.high - current.low,
-      Math.abs(current.high - previous.close),
-      Math.abs(current.low - previous.close)
-    ));
+    const range1 = current.high - current.low;
+    const range2 = Math.abs(current.high - previous.close);
+    const range3 = Math.abs(current.low - previous.close);
+
+    trueRanges.push(
+      Math.max(range1, range2, range3)
+    );
   }
 
-  let atr = average(trs.slice(0, period));
+  if (trueRanges.length < period) return null;
 
-  for (let i = period; i < trs.length; i++) {
-    atr = (atr * (period - 1) + trs[i]) / period;
+  let atr = trueRanges
+    .slice(0, period)
+    .reduce((sum, value) => sum + value, 0) / period;
+
+  for (let i = period; i < trueRanges.length; i++) {
+    atr =
+      (atr * (period - 1) + trueRanges[i]) / period;
   }
 
   return atr;
 }
 
 function calculateADX(candles, period = 14) {
-  if (candles.length < period * 2 + 2) return null;
+  if (!Array.isArray(candles) || candles.length < period * 2 + 1) {
+    return null;
+  }
 
-  const tr = [];
   const plusDM = [];
   const minusDM = [];
+  const trueRanges = [];
 
   for (let i = 1; i < candles.length; i++) {
     const current = candles[i];
@@ -435,1320 +515,1667 @@ function calculateADX(candles, period = 14) {
     const upMove = current.high - previous.high;
     const downMove = previous.low - current.low;
 
-    plusDM.push(upMove > downMove && upMove > 0 ? upMove : 0);
-    minusDM.push(downMove > upMove && downMove > 0 ? downMove : 0);
+    plusDM.push(
+      upMove > downMove && upMove > 0 ? upMove : 0
+    );
 
-    tr.push(Math.max(
-      current.high - current.low,
-      Math.abs(current.high - previous.close),
-      Math.abs(current.low - previous.close)
-    ));
+    minusDM.push(
+      downMove > upMove && downMove > 0 ? downMove : 0
+    );
+
+    trueRanges.push(
+      Math.max(
+        current.high - current.low,
+        Math.abs(current.high - previous.close),
+        Math.abs(current.low - previous.close)
+      )
+    );
   }
 
-  let smoothTR = tr.slice(0, period).reduce((a, b) => a + b, 0);
-  let smoothPlus = plusDM.slice(0, period).reduce((a, b) => a + b, 0);
-  let smoothMinus = minusDM.slice(0, period).reduce((a, b) => a + b, 0);
+  let smoothedTR = trueRanges
+    .slice(0, period)
+    .reduce((sum, value) => sum + value, 0);
+
+  let smoothedPlusDM = plusDM
+    .slice(0, period)
+    .reduce((sum, value) => sum + value, 0);
+
+  let smoothedMinusDM = minusDM
+    .slice(0, period)
+    .reduce((sum, value) => sum + value, 0);
 
   const dxValues = [];
 
-  for (let i = period; i < tr.length; i++) {
+  for (let i = period; i < trueRanges.length; i++) {
     if (i > period) {
-      smoothTR = smoothTR - smoothTR / period + tr[i];
-      smoothPlus = smoothPlus - smoothPlus / period + plusDM[i];
-      smoothMinus = smoothMinus - smoothMinus / period + minusDM[i];
+      smoothedTR =
+        smoothedTR - smoothedTR / period + trueRanges[i];
+
+      smoothedPlusDM =
+        smoothedPlusDM -
+        smoothedPlusDM / period +
+        plusDM[i];
+
+      smoothedMinusDM =
+        smoothedMinusDM -
+        smoothedMinusDM / period +
+        minusDM[i];
     }
 
-    const plusDI = smoothTR ? 100 * smoothPlus / smoothTR : 0;
-    const minusDI = smoothTR ? 100 * smoothMinus / smoothTR : 0;
-    const total = plusDI + minusDI;
+    if (smoothedTR <= 0) continue;
 
-    dxValues.push(
-      total ? 100 * Math.abs(plusDI - minusDI) / total : 0
-    );
+    const plusDI = 100 * smoothedPlusDM / smoothedTR;
+    const minusDI = 100 * smoothedMinusDM / smoothedTR;
+
+    const denominator = plusDI + minusDI;
+
+    const dx = denominator === 0
+      ? 0
+      : 100 * Math.abs(plusDI - minusDI) / denominator;
+
+    dxValues.push({
+      dx,
+      plusDI,
+      minusDI
+    });
   }
 
   if (dxValues.length < period) return null;
 
-  let adx = average(dxValues.slice(0, period));
+  let adx = dxValues
+    .slice(0, period)
+    .reduce((sum, item) => sum + item.dx, 0) / period;
 
   for (let i = period; i < dxValues.length; i++) {
-    adx = (adx * (period - 1) + dxValues[i]) / period;
+    adx =
+      (adx * (period - 1) + dxValues[i].dx) / period;
   }
 
-  const plusDI = smoothTR ? 100 * smoothPlus / smoothTR : 0;
-  const minusDI = smoothTR ? 100 * smoothMinus / smoothTR : 0;
-
-  return { adx, plusDI, minusDI };
-}
-
-function calculateStochastic(candles, period = 14) {
-  if (candles.length < period + 3) return null;
-
-  const recent = candles.slice(-period);
-  const highest = Math.max(...recent.map(c => c.high));
-  const lowest = Math.min(...recent.map(c => c.low));
-  const close = candles[candles.length - 1].close;
-
-  const k = highest === lowest
-    ? 50
-    : 100 * (close - lowest) / (highest - lowest);
-
-  const previousKs = [];
-
-  for (let i = candles.length - 3; i < candles.length; i++) {
-    const slice = candles.slice(i - period + 1, i + 1);
-    const high = Math.max(...slice.map(c => c.high));
-    const low = Math.min(...slice.map(c => c.low));
-
-    previousKs.push(
-      high === low ? 50 :
-      100 * (candles[i].close - low) / (high - low)
-    );
-  }
+  const latest = dxValues[dxValues.length - 1];
 
   return {
-    k,
-    d: average(previousKs.slice(-3))
+    adx,
+    plusDI: latest.plusDI,
+    minusDI: latest.minusDI
   };
 }
 
-function calculateBollinger(values, period = 20) {
-  if (values.length < period) return null;
+function calculateStochastic(candles, period = 14, smoothK = 3, smoothD = 3) {
+  if (!Array.isArray(candles) || candles.length < period + smoothK + smoothD) {
+    return null;
+  }
 
-  const recent = values.slice(-period);
-  const middle = average(recent);
-  const variance = average(
-    recent.map(v => (v - middle) ** 2)
-  );
-  const deviation = Math.sqrt(variance);
+  const rawValues = [];
+
+  for (let i = period - 1; i < candles.length; i++) {
+    const window = candles.slice(i - period + 1, i + 1);
+
+    const highestHigh = Math.max(...window.map(c => c.high));
+    const lowestLow = Math.min(...window.map(c => c.low));
+
+    const range = highestHigh - lowestLow;
+
+    const k = range === 0
+      ? 50
+      : 100 * (candles[i].close - lowestLow) / range;
+
+    rawValues.push(k);
+  }
+
+  const kValues = [];
+
+  for (let i = smoothK - 1; i < rawValues.length; i++) {
+    const average = rawValues
+      .slice(i - smoothK + 1, i + 1)
+      .reduce((sum, value) => sum + value, 0) / smoothK;
+
+    kValues.push(average);
+  }
+
+  if (kValues.length < smoothD) return null;
+
+  const dValues = [];
+
+  for (let i = smoothD - 1; i < kValues.length; i++) {
+    const average = kValues
+      .slice(i - smoothD + 1, i + 1)
+      .reduce((sum, value) => sum + value, 0) / smoothD;
+
+    dValues.push(average);
+  }
 
   return {
-    upper: middle + 2 * deviation,
+    k: kValues[kValues.length - 1],
+    d: dValues[dValues.length - 1]
+  };
+}
+
+function calculateBollingerBands(values, period = 20, multiplier = 2) {
+  if (!Array.isArray(values) || values.length < period) {
+    return null;
+  }
+
+  const recent = values.slice(-period);
+
+  const middle = recent.reduce(
+    (sum, value) => sum + value,
+    0
+  ) / period;
+
+  const variance = recent.reduce(
+    (sum, value) => sum + Math.pow(value - middle, 2),
+    0
+  ) / period;
+
+  const standardDeviation = Math.sqrt(variance);
+
+  const upper = middle + multiplier * standardDeviation;
+  const lower = middle - multiplier * standardDeviation;
+
+  const width = middle === 0
+    ? 0
+    : ((upper - lower) / middle) * 100;
+
+  return {
+    upper,
     middle,
-    lower: middle - 2 * deviation,
-    width: middle ? 4 * deviation / middle * 100 : 0
+    lower,
+    width
   };
 }
 
 function calculateIndicators(candles) {
-  const closes = candles.map(c => c.close);
-  const last = candles[candles.length - 1];
+  if (!Array.isArray(candles) || candles.length < 200) {
+    throw new Error("لا توجد شموع كافية لحساب المؤشرات");
+  }
 
+  const closes = candles.map(candle => candle.close);
+
+  const ema9 = calculateEMA(closes, 9);
+  const ema21 = calculateEMA(closes, 21);
+  const ema50 = calculateEMA(closes, 50);
+  const ema200 = calculateEMA(closes, 200);
+
+  const rsi = calculateRSI(closes, 14);
+  const atr = calculateATR(candles, 14);
+  const adxData = calculateADX(candles, 14);
+
+  const stochastic = calculateStochastic(candles, 14, 3, 3);
+  const bollinger = calculateBollingerBands(closes, 20, 2);
+
+  const lastCandle = candles[candles.length - 1];
+  const previousCandle = candles[candles.length - 2];
+
+  const validValues = [
+    ema9,
+    ema21,
+    ema50,
+    ema200,
+    rsi,
+    atr,
+    adxData?.adx,
+    stochastic?.k,
+    stochastic?.d,
+    bollinger?.upper,
+    bollinger?.middle,
+    bollinger?.lower
+  ];
+
+  if (validValues.some(value => !Number.isFinite(value))) {
+    throw new Error("تعذر حساب أحد المؤشرات الفنية");
+  }
+
+  return {
+    price: lastCandle.close,
+
+    ema9,
+    ema21,
+    ema50,
+    ema200,
+
+    rsi,
+    atr,
+
+    adx: adxData.adx,
+    plusDI: adxData.plusDI,
+    minusDI: adxData.minusDI,
+
+    stochasticK: stochastic.k,
+    stochasticD: stochastic.d,
+
+    bollingerUpper: bollinger.upper,
+    bollingerMiddle: bollinger.middle,
+    bollingerLower: bollinger.lower,
+    bollingerWidth: bollinger.width,
+
+    lastCandle,
+    previousCandle,
+
+    candleDirection:
+      lastCandle.close > lastCandle.open
+        ? "BULLISH"
+        : lastCandle.close < lastCandle.open
+          ? "BEARISH"
+          : "DOJI"
+  };
+}
+
+// ======================================================
+// 7. استخراج القمم والقيعان
+// ======================================================
+
+function extractPivotLevels(candles, left = 3, right = 3) {
+  const supports = [];
+  const resistances = [];
+
+  if (!Array.isArray(candles) || candles.length < left + right + 5) {
+    return { supports, resistances };
+  }
+
+  for (
+    let i = left;
+    i < candles.length - right;
+    i++
+  ) {
+    const current = candles[i];
+
+    let isPivotHigh = true;
+    let isPivotLow = true;
+
+    for (let j = i - left; j <= i + right; j++) {
+      if (j === i) continue;
+
+      if (candles[j].high >= current.high) {
+        isPivotHigh = false;
+      }
+
+      if (candles[j].low <= current.low) {
+        isPivotLow = false;
+      }
+    }
+
+    if (isPivotHigh) {
+      resistances.push({
+        price: current.high,
+        time: current.time,
+        index: i
+      });
+    }
+
+    if (isPivotLow) {
+      supports.push({
+        price: current.low,
+        time: current.time,
+        index: i
+      });
+    }
+  }
+
+  return { supports, resistances };
+}
+
+
+// ======================================================
+// 8. تجميع مستويات السوق
+// ======================================================
+
+function getStructureLevels(candles, currentPrice) {
+  const pivots = extractPivotLevels(candles);
+
+  const atr = calculateATR(candles, 14);
+
+  const threshold = Math.max(
+    Number(currentPrice) * 0.0005,
+    Number.isFinite(atr) ? atr * 0.35 : 0
+  );
+
+  function mergeLevels(levels) {
+    const sorted = levels
+      .map(item => item.price)
+      .filter(Number.isFinite)
+      .sort((a, b) => a - b);
+
+    const merged = [];
+
+    for (const price of sorted) {
+      const last = merged[merged.length - 1];
+
+      if (
+        last &&
+        Math.abs(last.price - price) <= threshold
+      ) {
+        last.price =
+          (last.price * last.count + price) /
+          (last.count + 1);
+
+        last.count++;
+      } else {
+        merged.push({
+          price,
+          count: 1
+        });
+      }
+    }
+
+    return merged;
+  }
+
+  const supports = mergeLevels(pivots.supports)
+    .filter(level => level.price < currentPrice)
+    .sort((a, b) => b.price - a.price);
+
+  const resistances = mergeLevels(pivots.resistances)
+    .filter(level => level.price > currentPrice)
+    .sort((a, b) => a.price - b.price);
+
+  return {
+    supports,
+    resistances,
+    threshold
+  };
+}
+
+
+// ======================================================
+// 9. حساب الدعم والمقاومة
+// ======================================================
+
+function calculateSupportResistance(candles, currentPrice) {
+  const levels = getStructureLevels(
+    candles,
+    currentPrice
+  );
+
+  const support = levels.supports.length
+    ? levels.supports[0].price
+    : null;
+
+  const resistance = levels.resistances.length
+    ? levels.resistances[0].price
+    : null;
+
+  const supportDistance = support !== null
+    ? ((currentPrice - support) / currentPrice) * 100
+    : null;
+
+  const resistanceDistance = resistance !== null
+    ? ((resistance - currentPrice) / currentPrice) * 100
+    : null;
+
+  const atr = calculateATR(candles, 14);
+
+  const rangeWidth =
+    support !== null && resistance !== null
+      ? resistance - support
+      : null;
+
+  const tightRange =
+    rangeWidth !== null &&
+    Number.isFinite(atr) &&
+    rangeWidth < atr * 1.2;
+
+  const nearSupport =
+    support !== null &&
+    Math.abs(currentPrice - support) <= levels.threshold;
+
+  const nearResistance =
+    resistance !== null &&
+    Math.abs(resistance - currentPrice) <= levels.threshold;
+
+  return {
+    support,
+    resistance,
+
+    supports: levels.supports,
+    resistances: levels.resistances,
+
+    historicalCount:
+      levels.supports.length +
+      levels.resistances.length,
+
+    threshold: levels.threshold,
+
+    supportDistance,
+    resistanceDistance,
+
+    rangeWidth,
+    tightRange,
+
+    nearSupport,
+    nearResistance
+  };
+}
+
+
+// ======================================================
+// 10. اكتشاف الاختراق وإعادة الاختبار
+// ======================================================
+
+function detectBreakoutRetest(candles, supportResistance) {
   const result = {
-    price: last.close,
-    ema9: ema(closes, 9),
-    ema21: ema(closes, 21),
-    ema50: ema(closes, 50),
-    ema200: ema(closes, 200),
-    rsi: calculateRSI(closes, 14),
-    atr: calculateATR(candles, 14),
-    adxData: calculateADX(candles, 14),
-    stochastic: calculateStochastic(candles, 14),
-    bollinger: calculateBollinger(closes, 20),
-    lastCandle: last,
-    _candles: candles
+    call: {
+      confirmed: false,
+      level: null,
+      breakoutTime: null,
+      retestTime: null
+    },
+
+    put: {
+      confirmed: false,
+      level: null,
+      breakoutTime: null,
+      retestTime: null
+    },
+
+    conflict: false
   };
 
   if (
-    Object.values(result).some(v => v === null || v === undefined) ||
-    !Number.isFinite(result.price) ||
-    !Number.isFinite(result.atr) ||
-    result.atr <= 0
+    !Array.isArray(candles) ||
+    candles.length < 8 ||
+    !supportResistance
   ) {
-    throw new Error("تعذر حساب المؤشرات بشكل موثوق");
+    return result;
   }
+
+  const atr = calculateATR(candles, 14);
+
+  if (!Number.isFinite(atr) || atr <= 0) {
+    return result;
+  }
+
+  const tolerance = atr * 0.25;
+  const breakoutBuffer = atr * 0.08;
+
+  const lastIndex = candles.length - 1;
+  const last = candles[lastIndex];
+
+  const levels = [
+    ...supportResistance.resistances.map(item => ({
+      type: "RESISTANCE",
+      price: item.price
+    })),
+
+    ...supportResistance.supports.map(item => ({
+      type: "SUPPORT",
+      price: item.price
+    }))
+  ];
+
+  for (const item of levels) {
+    const level = item.price;
+
+    if (!Number.isFinite(level)) continue;
+
+    // اختراق المقاومة ثم إعادة اختبارها
+    if (item.type === "RESISTANCE") {
+      for (
+        let i = Math.max(2, candles.length - 7);
+        i < lastIndex;
+        i++
+      ) {
+        const breakout = candles[i];
+
+        if (
+          breakout.close <= level + breakoutBuffer
+        ) {
+          continue;
+        }
+
+        let retestIndex = -1;
+
+        for (let j = i + 1; j <= lastIndex; j++) {
+          const candle = candles[j];
+
+          if (
+            candle.low <= level + tolerance &&
+            candle.low >= level - tolerance * 2 &&
+            candle.close > level
+          ) {
+            retestIndex = j;
+            break;
+          }
+        }
+
+        if (
+          retestIndex !== -1 &&
+          last.close > level &&
+          last.close >= last.open
+        ) {
+          result.call = {
+            confirmed: true,
+            level,
+            breakoutTime: breakout.time,
+            retestTime: candles[retestIndex].time
+          };
+        }
+      }
+    }
+
+    // كسر الدعم ثم إعادة اختباره
+    if (item.type === "SUPPORT") {
+      for (
+        let i = Math.max(2, candles.length - 7);
+        i < lastIndex;
+        i++
+      ) {
+        const breakout = candles[i];
+
+        if (
+          breakout.close >= level - breakoutBuffer
+        ) {
+          continue;
+        }
+
+        let retestIndex = -1;
+
+        for (let j = i + 1; j <= lastIndex; j++) {
+          const candle = candles[j];
+
+          if (
+            candle.high >= level - tolerance &&
+            candle.high <= level + tolerance * 2 &&
+            candle.close < level
+          ) {
+            retestIndex = j;
+            break;
+          }
+        }
+
+        if (
+          retestIndex !== -1 &&
+          last.close < level &&
+          last.close <= last.open
+        ) {
+          result.put = {
+            confirmed: true,
+            level,
+            breakoutTime: breakout.time,
+            retestTime: candles[retestIndex].time
+          };
+        }
+      }
+    }
+  }
+
+  result.conflict =
+    result.call.confirmed &&
+    result.put.confirmed;
 
   return result;
 }
 
-// ======================================================
-// 7. SUPPORT AND RESISTANCE
-// ======================================================
-
-function findPivotLevels(candles) {
-  const levels = [];
-  const left = CONFIG.PIVOT_LEFT;
-  const right = CONFIG.PIVOT_RIGHT;
-
-  for (let i = left; i < candles.length - right; i++) {
-    const candle = candles[i];
-
-    const leftCandles = candles.slice(i - left, i);
-    const rightCandles = candles.slice(i + 1, i + right + 1);
-
-    const isHigh =
-      leftCandles.every(c => candle.high > c.high) &&
-      rightCandles.every(c => candle.high >= c.high);
-
-    const isLow =
-      leftCandles.every(c => candle.low < c.low) &&
-      rightCandles.every(c => candle.low <= c.low);
-
-    const confirmedAt = i + right;
-
-    if (isHigh) {
-      levels.push({
-        type: "RESISTANCE",
-        price: candle.high,
-        pivotIndex: i,
-        confirmedAt
-      });
-    }
-
-    if (isLow) {
-      levels.push({
-        type: "SUPPORT",
-        price: candle.low,
-        pivotIndex: i,
-        confirmedAt
-      });
-    }
-  }
-
-  return levels;
-}
 
 // ======================================================
-// 8. BREAKOUT AND RETEST
+// 11. تحديد الاتجاه الأعلى
 // ======================================================
 
-function candleBodyQuality(candle, direction, atr) {
-  const body = Math.abs(candle.close - candle.open);
-  const range = candle.high - candle.low;
-  const ratio = range > 0 ? body / range * 100 : 0;
-
-  const correctDirection = direction === "CALL"
-    ? candle.close > candle.open
-    : candle.close < candle.open;
-
-  return {
-    body,
-    ratio,
-    valid:
-      correctDirection &&
-      body >= atr * CONFIG.MIN_RETEST_BODY_ATR &&
-      ratio >= CONFIG.MIN_RETEST_BODY_RATIO
-  };
-}
-
-function evaluateCandidate(candles, level, breakoutIndex, direction) {
-  const breakout = candles[breakoutIndex];
-  const atr = calculateATR(
-    candles.slice(0, breakoutIndex + 1),
-    14
-  );
-
-  if (!atr || atr <= 0) return null;
-
-  const buffer = atr * CONFIG.BREAKOUT_BUFFER_ATR;
-  const tolerance = atr * CONFIG.RETEST_TOLERANCE_ATR;
-
-  const confirmed = direction === "CALL"
-    ? breakout.close > level.price + buffer
-    : breakout.close < level.price - buffer;
-
-  if (!confirmed) return null;
-
-  const setupKey = [
-    level.type,
-    level.pivotIndex,
-    breakout.time,
-    direction
-  ].join("_");
-
-  const lastIndex = candles.length - 1;
-
-  if (lastIndex - breakoutIndex > CONFIG.MAX_BREAKOUT_AGE) {
+function calculateHigherTrend(candles) {
+  if (!Array.isArray(candles) || candles.length < 200) {
     return {
-      key: setupKey,
-      direction,
-      status: "EXPIRED",
-      level: level.price,
-      breakoutTime: breakout.time,
-      breakoutIndex,
-      retestTime: null
+      direction: "NEUTRAL",
+      strength: 0
     };
   }
 
-  let firstTouch = null;
+  const closes = candles.map(candle => candle.close);
 
-  for (let j = breakoutIndex + 1; j <= lastIndex; j++) {
-    const candle = candles[j];
+  const ema50 = calculateEMA(closes, 50);
+  const ema200 = calculateEMA(closes, 200);
 
-    const failed = direction === "CALL"
-      ? candle.close < level.price - buffer
-      : candle.close > level.price + buffer;
+  const currentPrice = closes[closes.length - 1];
 
-    if (failed) {
-      return {
-        key: setupKey,
-        direction,
-        status: "FAILED",
-        level: level.price,
-        breakoutTime: breakout.time,
-        breakoutIndex,
-        retestTime: null
-      };
-    }
-
-    const touched =
-      candle.low <= level.price + tolerance &&
-      candle.high >= level.price - tolerance;
-
-    if (touched) {
-      firstTouch = { candle, index: j };
-      break;
-    }
-  }
-
-  if (!firstTouch) {
+  if (
+    !Number.isFinite(ema50) ||
+    !Number.isFinite(ema200)
+  ) {
     return {
-      key: setupKey,
-      direction,
-      status: "WAITING_FOR_RETEST",
-      level: level.price,
-      breakoutTime: breakout.time,
-      breakoutIndex,
-      retestTime: null
+      direction: "NEUTRAL",
+      strength: 0
     };
   }
 
-  const touch = firstTouch.candle;
-  const touchAge = lastIndex - firstTouch.index;
-  const quality = candleBodyQuality(touch, direction, atr);
-
-  if (touchAge > CONFIG.MAX_RETEST_AGE) {
+  if (
+    currentPrice > ema50 &&
+    ema50 > ema200
+  ) {
     return {
-      key: setupKey,
-      direction,
-      status: "EXPIRED",
-      level: level.price,
-      breakoutTime: breakout.time,
-      breakoutIndex,
-      retestTime: touch.time
+      direction: "BULLISH",
+      strength: 2
     };
   }
 
-  if (!quality.valid) {
+  if (
+    currentPrice < ema50 &&
+    ema50 < ema200
+  ) {
     return {
-      key: setupKey,
-      direction,
-      status: "RETEST_IN_PROGRESS",
-      level: level.price,
-      breakoutTime: breakout.time,
-      breakoutIndex,
-      retestTime: touch.time
+      direction: "BEARISH",
+      strength: 2
+    };
+  }
+
+  if (currentPrice > ema200) {
+    return {
+      direction: "BULLISH",
+      strength: 1
+    };
+  }
+
+  if (currentPrice < ema200) {
+    return {
+      direction: "BEARISH",
+      strength: 1
     };
   }
 
   return {
-    key: setupKey,
-    direction,
-    status: "VALID_RETEST",
-    level: level.price,
-    breakoutTime: breakout.time,
-    breakoutIndex,
-    retestTime: touch.time
-  };
-}
-
-function detectBreakoutRetest(candles) {
-  const levels = findPivotLevels(candles);
-  const candidates = [];
-
-  for (let i = 2; i < candles.length; i++) {
-    const previous = candles[i - 1];
-    const current = candles[i];
-
-    for (const level of levels) {
-      if (level.confirmedAt >= i) continue;
-
-      const localATR = calculateATR(
-        candles.slice(0, i + 1),
-        14
-      );
-
-      if (!localATR) continue;
-
-      const buffer = localATR * CONFIG.BREAKOUT_BUFFER_ATR;
-
-      if (
-        level.type === "RESISTANCE" &&
-        previous.close <= level.price + buffer &&
-        current.close > level.price + buffer
-      ) {
-        const candidate = evaluateCandidate(
-          candles, level, i, "CALL"
-        );
-
-        if (candidate) candidates.push(candidate);
-      }
-
-      if (
-        level.type === "SUPPORT" &&
-        previous.close >= level.price - buffer &&
-        current.close < level.price - buffer
-      ) {
-        const candidate = evaluateCandidate(
-          candles, level, i, "PUT"
-        );
-
-        if (candidate) candidates.push(candidate);
-      }
-    }
-  }
-
-  const priority = {
-    VALID_RETEST: 5,
-    RETEST_IN_PROGRESS: 4,
-    WAITING_FOR_RETEST: 3,
-    FAILED: 2,
-    EXPIRED: 1
-  };
-
-  candidates.sort((a, b) => {
-    const difference =
-      (priority[b.status] || 0) -
-      (priority[a.status] || 0);
-
-    if (difference !== 0) return difference;
-
-    return b.breakoutIndex - a.breakoutIndex;
-  });
-
-  return candidates[0] || {
-    status: "NO_SETUP",
-    direction: null,
-    key: null,
-    level: null,
-    breakoutTime: null,
-    retestTime: null
+    direction: "NEUTRAL",
+    strength: 0
   };
 }
 
 // ======================================================
-// 9. TECHNICAL SCORE
+// 12. تقييم قوة الإشارة من 100
 // ======================================================
 
-function calculateTechnicalScore(indicators) {
-  const {
-    ema9, ema21, ema50, ema200,
-    rsi, atr, adxData, stochastic,
-    price, lastCandle, _candles
-  } = indicators;
-
+function calculateTechnicalScore(
+  indicators,
+  supportResistance,
+  breakout,
+  higherTrend
+) {
   let callScore = 0;
   let putScore = 0;
 
-  if (ema9 > ema21) callScore += 15;
-  if (ema9 < ema21) putScore += 15;
+  const reasons = [];
 
-  if (ema21 > ema50) callScore += 10;
-  if (ema21 < ema50) putScore += 10;
-
-  if (price > ema200) callScore += 10;
-  if (price < ema200) putScore += 10;
-
-  if (rsi >= 50 && rsi <= 68) callScore += 10;
-  if (rsi <= 50 && rsi >= 32) putScore += 10;
-
-  if (adxData.adx >= CONFIG.MIN_ADX) {
-    if (adxData.plusDI > adxData.minusDI) callScore += 15;
-    if (adxData.minusDI > adxData.plusDI) putScore += 15;
+  // اتجاه المتوسطات المتحركة
+  if (indicators.ema9 > indicators.ema21) {
+    callScore += 12;
+  } else if (indicators.ema9 < indicators.ema21) {
+    putScore += 12;
   }
 
-  if (stochastic.k > stochastic.d && stochastic.k < 80) {
+  if (indicators.ema21 > indicators.ema50) {
+    callScore += 8;
+  } else if (indicators.ema21 < indicators.ema50) {
+    putScore += 8;
+  }
+
+  if (indicators.price > indicators.ema200) {
+    callScore += 7;
+  } else if (indicators.price < indicators.ema200) {
+    putScore += 7;
+  }
+
+  // مؤشر RSI
+  if (indicators.rsi >= 52 && indicators.rsi <= 68) {
     callScore += 10;
-  }
-
-  if (stochastic.k < stochastic.d && stochastic.k > 20) {
+  } else if (indicators.rsi <= 48 && indicators.rsi >= 32) {
     putScore += 10;
   }
 
-  if (lastCandle.close > lastCandle.open) callScore += 10;
-  if (lastCandle.close < lastCandle.open) putScore += 10;
-
-  const volatilityValues = [];
-
-  for (let i = 30; i < Math.min(60, _candles.length); i++) {
-    const sample = calculateATR(_candles.slice(0, i + 1), 14);
-
-    if (sample) volatilityValues.push(sample);
+  // قوة الاتجاه ADX
+  if (indicators.adx >= MIN_ADX) {
+    if (indicators.plusDI > indicators.minusDI) {
+      callScore += 12;
+    } else if (indicators.minusDI > indicators.plusDI) {
+      putScore += 12;
+    }
   }
 
-  const normalATR = average(volatilityValues);
+  // مؤشر Stochastic
+  if (
+    indicators.stochasticK > indicators.stochasticD &&
+    indicators.stochasticK < 80
+  ) {
+    callScore += 8;
+  } else if (
+    indicators.stochasticK < indicators.stochasticD &&
+    indicators.stochasticK > 20
+  ) {
+    putScore += 8;
+  }
 
-  const volatilityOK =
-    !normalATR ||
-    atr <= normalATR * CONFIG.MAX_VOLATILITY_MULTIPLIER;
+  // شمعة التأكيد
+  if (indicators.candleDirection === "BULLISH") {
+    callScore += 8;
+  } else if (indicators.candleDirection === "BEARISH") {
+    putScore += 8;
+  }
 
-  const score = Math.max(callScore, putScore);
+  // الاتجاه الأعلى
+  if (higherTrend.direction === "BULLISH") {
+    callScore += higherTrend.strength * 4;
+  } else if (higherTrend.direction === "BEARISH") {
+    putScore += higherTrend.strength * 4;
+  }
 
-  const technicalDirection = callScore > putScore
-    ? "CALL"
-    : putScore > callScore
-      ? "PUT"
-      : null;
+  // الاختراق وإعادة الاختبار
+  if (breakout.call.confirmed) {
+    callScore += 15;
+    reasons.push("اختراق مقاومة وإعادة اختبار");
+  }
+
+  if (breakout.put.confirmed) {
+    putScore += 15;
+    reasons.push("كسر دعم وإعادة اختبار");
+  }
+
+  // القرب من مستويات الدعم والمقاومة
+  if (supportResistance.nearSupport) {
+    callScore += 5;
+    reasons.push("السعر قريب من الدعم");
+  }
+
+  if (supportResistance.nearResistance) {
+    putScore += 5;
+    reasons.push("السعر قريب من المقاومة");
+  }
+
+  // منع تضخيم التقييم
+  callScore = Math.min(100, Math.round(callScore));
+  putScore = Math.min(100, Math.round(putScore));
+
+  let direction = "WAIT";
+  let score = Math.max(callScore, putScore);
+
+  if (
+    callScore >= 65 &&
+    callScore - putScore >= 12 &&
+    !breakout.conflict
+  ) {
+    direction = "CALL";
+    score = callScore;
+  } else if (
+    putScore >= 65 &&
+    putScore - callScore >= 12 &&
+    !breakout.conflict
+  ) {
+    direction = "PUT";
+    score = putScore;
+  }
+
+  if (indicators.adx < MIN_ADX) {
+    direction = "WAIT";
+    reasons.push("قوة الاتجاه أقل من الحد المطلوب");
+  }
+
+  if (supportResistance.tightRange) {
+    direction = "WAIT";
+    reasons.push("السوق يتحرك داخل نطاق ضيق");
+  }
+
+  if (breakout.conflict) {
+    direction = "WAIT";
+    reasons.push("تعارض في إشارات الاختراق");
+  }
+
+  if (direction === "WAIT") {
+    reasons.push("الشروط غير كافية لإصدار إشارة");
+  }
 
   return {
-    score: clamp(score, 0, 100),
+    direction,
+    score,
     callScore,
     putScore,
-    technicalDirection,
-    volatilityOK
+    reasons
   };
 }
 
+
 // ======================================================
-// 10. MARKET ANALYSIS
+// 13. تحليل السوق
 // ======================================================
 
 async function analyzeMarket(marketKey, forceRefresh = false) {
   const market = MARKETS[marketKey];
 
-  if (!market) throw new Error("السوق غير موجود");
+  if (!market) {
+    throw new Error("السوق المطلوب غير موجود");
+  }
 
-  const candles = await getCandles(marketKey, forceRefresh);
+  const candles = await getCandles(
+    marketKey,
+    forceRefresh
+  );
+
   const indicators = calculateIndicators(candles);
 
-  const setup = detectBreakoutRetest(candles);
-  const technical = calculateTechnicalScore(indicators);
+  const supportResistance = calculateSupportResistance(
+    candles,
+    indicators.price
+  );
 
-  const distanceATR = setup.level !== null
-    ? Math.abs(indicators.price - setup.level) / indicators.atr
-    : null;
+  const breakout = detectBreakoutRetest(
+    candles,
+    supportResistance
+  );
 
-  const directionMatches =
-    setup.direction &&
-    setup.direction === technical.technicalDirection;
+  const higherTrend = calculateHigherTrend(candles);
 
-  const entryDistanceOK =
-    distanceATR !== null &&
-    distanceATR <= CONFIG.MAX_ENTRY_DISTANCE_ATR;
-
-  const adxOK = indicators.adxData.adx >= CONFIG.MIN_ADX;
-
-  const signalValid =
-    setup.status === "VALID_RETEST" &&
-    directionMatches &&
-    entryDistanceOK &&
-    adxOK &&
-    technical.volatilityOK &&
-    technical.score >= CONFIG.MIN_SIGNAL_SCORE;
-
-  const signal = signalValid
-    ? {
-        direction: setup.direction,
-        key: setup.key,
-        score: technical.score,
-        price: indicators.price,
-        candleTime: indicators.lastCandle.time
-      }
-    : null;
+  const technical = calculateTechnicalScore(
+    indicators,
+    supportResistance,
+    breakout,
+    higherTrend
+  );
 
   return {
     marketKey,
     market,
-    candles,
+
+    symbol: market.symbol,
+    marketName: market.name,
+
+    price: indicators.price,
+
     indicators,
-    setup,
-    technical,
-    distanceATR,
-    signal,
-    checkedAt: Date.now()
+    supportResistance,
+    breakout,
+    higherTrend,
+
+    direction: technical.direction,
+    score: technical.score,
+
+    callScore: technical.callScore,
+    putScore: technical.putScore,
+
+    reasons: technical.reasons,
+
+    duration: TRADE_DURATION,
+
+    analyzedAt: new Date().toISOString()
   };
 }
 
+
 // ======================================================
-// 11. REPORT
+// 14. تنسيق الأرقام
 // ======================================================
 
-function setupStatusArabic(status) {
-  const labels = {
-    VALID_RETEST: "إعادة اختبار مؤكدة",
-    RETEST_IN_PROGRESS: "حدثت ملامسة وتنتظر التأكيد",
-    WAITING_FOR_RETEST: "بانتظار إعادة الاختبار",
-    FAILED: "اختراق فاشل",
-    EXPIRED: "انتهت صلاحية المرشح",
-    NO_SETUP: "لا يوجد اختراق مؤهل"
+function formatPrice(value, digits = 5) {
+  if (!Number.isFinite(Number(value))) {
+    return "غير متاح";
+  }
+
+  return Number(value).toFixed(digits);
+}
+
+function formatPercent(value) {
+  if (!Number.isFinite(Number(value))) {
+    return "غير متاح";
+  }
+
+  return `${Number(value).toFixed(2)}%`;
+}
+
+
+// ======================================================
+// 15. إعداد تقرير التحليل
+// ======================================================
+
+function buildReport(analysis) {
+  const i = analysis.indicators;
+  const sr = analysis.supportResistance;
+
+  const directionText = {
+    CALL: "🟢 CALL - شراء",
+    PUT: "🔴 PUT - بيع",
+    WAIT: "⏳ انتظار"
   };
 
-  return labels[status] || status;
-}
+  const trendText = {
+    BULLISH: "صاعد",
+    BEARISH: "هابط",
+    NEUTRAL: "محايد"
+  };
 
-function directionArabic(direction) {
-  if (direction === "CALL") return "CALL صعود";
-  if (direction === "PUT") return "PUT هبوط";
-  return "لا توجد إشارة";
-}
+  const reasonsText = analysis.reasons.length
+    ? analysis.reasons.map(reason => `• ${reason}`).join("\n")
+    : "• لا توجد ملاحظات إضافية";
 
-function buildReport(result) {
-  const { market, indicators, setup, technical, signal } = result;
-
-  const digits = digitsForMarket(market.symbol);
-  const adx = indicators.adxData;
-
-  let text = `📊 SMART IQ SIGNALS 30 - V3\n\n`;
-  text += `السوق: ${market.name}\n`;
-  text += `الرمز: ${market.symbol}\n\n`;
-  text += `💰 السعر: ${round(indicators.price, digits)}\n\n`;
-
-  text += `📈 المؤشرات الفنية\n`;
-  text += `EMA 9: ${round(indicators.ema9, digits)}\n`;
-  text += `EMA 21: ${round(indicators.ema21, digits)}\n`;
-  text += `EMA 50: ${round(indicators.ema50, digits)}\n`;
-  text += `EMA 200: ${round(indicators.ema200, digits)}\n`;
-  text += `RSI 14: ${round(indicators.rsi, 2)}\n`;
-  text += `ADX 14: ${round(adx.adx, 2)}\n`;
-  text += `+DI: ${round(adx.plusDI, 2)}\n`;
-  text += `-DI: ${round(adx.minusDI, 2)}\n`;
-  text += `Stochastic K: ${round(indicators.stochastic.k, 2)}\n`;
-  text += `Stochastic D: ${round(indicators.stochastic.d, 2)}\n`;
-  text += `ATR 14: ${round(indicators.atr, digits)}\n`;
-  text += `Bollinger width: ${round(indicators.bollinger.width, 3)}%\n\n`;
-
-  text += `🧭 تحليل الاختراق وإعادة الاختبار\n`;
-  text += `الحالة: ${setupStatusArabic(setup.status)}\n`;
-
-  if (setup.level !== null && setup.level !== undefined) {
-    text += `مستوى الاختراق: ${round(setup.level, digits)}\n`;
-  }
-
-  if (setup.breakoutTime) {
-    text += `وقت الاختراق: ${formatDate(setup.breakoutTime)}\n`;
-  }
-
-  if (setup.retestTime) {
-    text += `وقت الملامسة: ${formatDate(setup.retestTime)}\n`;
-  }
-
-  text += `\n🎯 التقييم الفني: ${technical.score}/100\n`;
-  text += `الاتجاه الفني: ${directionArabic(technical.technicalDirection)}\n`;
-
-  if (result.distanceATR !== null) {
-    text += `المسافة عن المستوى: ${round(result.distanceATR, 2)} ATR\n`;
-  }
-
-  text += `\n`;
-
-  if (signal) {
-    text += `🚨 إشارة مؤهلة\n`;
-    text += `الاتجاه: ${directionArabic(signal.direction)}\n`;
-    text += `سعر الدخول المرجعي: ${round(signal.price, digits)}\n`;
-    text += `قوة التقييم: ${signal.score}/100\n`;
-    text += `المدة المقترحة: ${CONFIG.TRADE_DURATION}\n`;
-  } else {
-    text += `⏳ لا توجد إشارة دخول مستوفية للشروط حالياً.\n`;
-  }
-
-  text += `\n⏱ فاصل البيانات: دقيقة واحدة\n`;
-  text += `🕒 وقت التقرير: ${formatDate(result.checkedAt)}\n`;
-  text += `\n⚠️ النتائج تقديرية وليست ضماناً للربح.`;
-
-  return text;
+  return [
+    "📊 SMART IQ SIGNALS 30",
+    "",
+    `السوق: ${analysis.marketName}`,
+    `الرمز: ${analysis.symbol}`,
+    "",
+    `💰 السعر: ${formatPrice(analysis.price)}`,
+    "",
+    "📈 المؤشرات الفنية",
+    `EMA 9: ${formatPrice(i.ema9)}`,
+    `EMA 21: ${formatPrice(i.ema21)}`,
+    `EMA 50: ${formatPrice(i.ema50)}`,
+    `EMA 200: ${formatPrice(i.ema200)}`,
+    `RSI 14: ${formatPrice(i.rsi, 2)}`,
+    `ADX 14: ${formatPrice(i.adx, 2)}`,
+    `+DI: ${formatPrice(i.plusDI, 2)}`,
+    `-DI: ${formatPrice(i.minusDI, 2)}`,
+    `Stochastic K: ${formatPrice(i.stochasticK, 2)}`,
+    `Stochastic D: ${formatPrice(i.stochasticD, 2)}`,
+    "",
+    "📍 الدعم والمقاومة",
+    `الدعم: ${sr.support !== null ? formatPrice(sr.support) : "غير محدد"}`,
+    `المقاومة: ${sr.resistance !== null ? formatPrice(sr.resistance) : "غير محددة"}`,
+    `المسافة من الدعم: ${formatPercent(sr.supportDistance)}`,
+    `المسافة من المقاومة: ${formatPercent(sr.resistanceDistance)}`,
+    "",
+    "🧭 الاتجاه العام",
+    trendText[analysis.higherTrend.direction],
+    "",
+    "🎯 نتيجة التحليل",
+    directionText[analysis.direction],
+    `التقييم: ${analysis.score}/100`,
+    `مدة الصفقة المقترحة: ${analysis.duration}`,
+    "فاصل البيانات: دقيقة واحدة",
+    "",
+    "📝 أسباب التحليل",
+    reasonsText,
+    "",
+    "⚠️ التحليل احتمالي وليس ضماناً للربح."
+  ].join("\n");
 }
 
 // ======================================================
-// 12. PRICE AT EXPIRY
+// 16. إعداد متابعة الصفقات والإشارات
+// ======================================================
+
+const activeTradesV2 = new Map();
+const signalHistoryV2 = [];
+const sentSignalsV2 = new Set();
+
+let selectedMarketV2 = "GOLD";
+let monitorTimerV2 = null;
+let resultTimerV2 = null;
+let monitorBusyV2 = false;
+
+const TRADE_DURATION_MS = 60 * 1000;
+const MONITOR_INTERVAL_MS = 60 * 1000;
+const RESULT_CHECK_INTERVAL_MS = 15 * 1000;
+
+
+// ======================================================
+// 17. جلب السعر الحالي
 // ======================================================
 
 async function getCurrentPrice(marketKey) {
   const market = MARKETS[marketKey];
 
-  const response = await axios.get(`${API_URL}/price`, {
-    params: {
-      symbol: market.symbol,
-      apikey: TWELVE_DATA_API_KEY
-    },
-    timeout: 20000
-  });
-
-  const data = response.data;
-
-  if (
-    data.status === "error" ||
-    data.code ||
-    !Number.isFinite(Number(data.price))
-  ) {
-    throw new Error(data.message || "تعذر الحصول على سعر الخروج");
+  if (!market) {
+    throw new Error("السوق غير موجود");
   }
 
-  return {
-    price: Number(data.price),
-    time: Date.now()
-  };
-}
-
-// ======================================================
-// 13. SAVE SIGNAL TO SUPABASE
-// ======================================================
-
-async function saveTrade(trade) {
-  const entry = trade.entryPrice;
-  const expiry = trade.expiryTime;
-  const direction = trade.direction;
-  const duration = CONFIG.TRADE_DURATION_SECONDS;
-
-  const payload = {
-    "Chat-id": Number(trade.chatId),
-    "Signal-key": trade.signalKey,
-    "Market-key": trade.marketKey,
-    "Symbol": trade.symbol,
-
-    "Trade direction": direction,
-    "Trade entry price": entry,
-    "Trade exit price": null,
-    "Trade duration second": duration,
-    "Trade status": "OPEN",
-    "Trade result": "PENDING",
-    "Trade profit": null,
-    "Trade entry time": new Date(trade.entryTime).toISOString(),
-    "Trade expiry time": new Date(expiry).toISOString(),
-    "Evaluated-at": null,
-    "Score": trade.score,
-
-    // أعمدة V2 القديمة إن كانت موجودة
-    "Market": trade.marketName,
-    "Result": "PENDING",
-    "Profit": null,
-    "Entry-price": entry,
-    "Exsit-price": null,
-    "Direction": direction,
-    "Duration-seconds": duration,
-    "Status": "OPEN",
-    "Entry-time": new Date(trade.entryTime).toISOString(),
-    "Expiry-time": new Date(expiry).toISOString()
-  };
-
-  return supabaseInsert(payload);
-}
-
-// ======================================================
-// 14. REGISTER AND SEND SIGNAL
-// ======================================================
-
-async function sendSignalIfNew(chatId, result) {
-  if (!result.signal) return false;
-
-  const signalKey = makeSignalKey(
-    result.marketKey,
-    result.signal.key
+  const response = await axios.get(
+    "https://api.twelvedata.com/price",
+    {
+      params: {
+        symbol: market.symbol,
+        apikey: TWELVE_DATA_API_KEY
+      },
+      timeout: 15000
+    }
   );
 
-  if (wasSignalSent(chatId, signalKey)) return false;
+  const price = Number(response.data?.price);
 
-  const lockKey = `${chatId}_${signalKey}`;
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error(
+      response.data?.message || "تعذر الحصول على السعر الحالي"
+    );
+  }
 
-  if (signalLocks.has(lockKey)) return false;
+  return price;
+}
 
-  signalLocks.add(lockKey);
+
+// ======================================================
+// 18. حفظ الصفقة في الذاكرة و Supabase
+// ======================================================
+
+async function saveTradeV2(trade) {
+  const record = {
+    "Chat-id": String(trade.chatId),
+    "Signal-key": trade.signalKey,
+    "Market": trade.marketName,
+    "Symbol": trade.symbol,
+    "Direction": trade.direction,
+    "Entry-price": trade.entryPrice,
+    "Exit-price": null,
+    "Result": "PENDING",
+    "Score": trade.score,
+    "Created-at": trade.createdAt
+  };
+
+  const result = await supabaseInsert(
+    "trade_results",
+    record
+  );
+
+  if (!result.success) {
+    console.error(
+      "لم يتم حفظ الصفقة في Supabase:",
+      result.error || result.message
+    );
+  }
+
+  return result;
+}
+
+
+// ======================================================
+// 19. تحديث نتيجة الصفقة في Supabase
+// ======================================================
+
+async function updateTradeV2(trade) {
+  const updateData = {
+    "Exit-price": trade.exitPrice,
+    "Result": trade.result,
+    "Price-difference": trade.priceDifference,
+    "Completed-at": new Date().toISOString()
+  };
+
+  const result = await supabaseUpdate(
+    "trade_results",
+    {
+      "Chat-id": String(trade.chatId),
+      "Signal-key": trade.signalKey
+    },
+    updateData
+  );
+
+  if (!result.success) {
+    console.error(
+      "تعذر تحديث نتيجة الصفقة:",
+      result.error || result.message
+    );
+  }
+
+  return result;
+}
+
+
+// ======================================================
+// 20. إرسال الإشارة للمستخدم
+// ======================================================
+
+async function sendSignalV2(chatId, marketKey, analysis) {
+  if (!analysis || analysis.direction === "WAIT") {
+    return false;
+  }
+
+  const signalKey =
+    `${chatId}_${marketKey}_${Math.floor(Date.now() / 60000)}`;
+
+  if (sentSignalsV2.has(signalKey)) {
+    return false;
+  }
+
+  let entryPrice;
 
   try {
-    const entryTime = Date.now();
-    const expiryTime =
-      entryTime + CONFIG.TRADE_DURATION_SECONDS * 1000;
+    entryPrice = await getCurrentPrice(marketKey);
+  } catch (error) {
+    console.error("تعذر تحديد سعر الدخول:", error.message);
+    return false;
+  }
 
-    const trade = {
-      chatId: String(chatId),
-      signalKey,
-      marketKey: result.marketKey,
-      marketName: result.market.name,
-      symbol: result.market.symbol,
-      direction: result.signal.direction,
-      entryPrice: result.signal.price,
-      exitPrice: null,
-      score: result.signal.score,
-      entryTime,
-      expiryTime,
-      status: "OPEN",
-      result: "PENDING"
-    };
+  const trade = {
+    chatId,
+    marketKey,
+    marketName: analysis.marketName,
+    symbol: analysis.symbol,
+    direction: analysis.direction,
+    score: analysis.score,
+    entryPrice,
+    exitPrice: null,
+    result: "PENDING",
+    priceDifference: null,
+    signalKey,
+    createdAt: new Date().toISOString(),
+    expiresAt: Date.now() + TRADE_DURATION_MS
+  };
 
-    let saved = false;
+  const directionText =
+    trade.direction === "CALL"
+      ? "🟢 CALL - شراء"
+      : "🔴 PUT - بيع";
 
-    try {
-      await saveTrade(trade);
-      saved = true;
-    } catch (error) {
-      console.error(
-        "Supabase insert error:",
-        error.response?.data || error.message
-      );
-    }
+  const message = [
+    "🚨 إشارة تداول جديدة",
+    "",
+    `السوق: ${trade.marketName}`,
+    `الرمز: ${trade.symbol}`,
+    `الاتجاه: ${directionText}`,
+    `سعر الدخول: ${formatPrice(entryPrice)}`,
+    `التقييم الفني: ${trade.score}/100`,
+    "مدة الصفقة المقترحة: دقيقة واحدة",
+    "",
+    "⚠️ الإشارة احتمالية وليست ضماناً للربح.",
+    "تأكد من مطابقة السعر ومدة الصفقة في منصتك."
+  ].join("\n");
 
-    const report = buildReport(result);
+  try {
+    await bot.sendMessage(chatId, message);
 
-    const trackingMessage =
-      `\n\n🧾 رقم الإشارة: ${signalKey}\n` +
-      `🗃 حفظ قاعدة البيانات: ${saved ? "تم" : "تعذر الحفظ"}\n` +
-      `⏳ سيتم تقييم السعر بعد انتهاء المدة.`;
+    sentSignalsV2.add(signalKey);
+    activeTradesV2.set(signalKey, trade);
+    signalHistoryV2.push(trade);
 
-    await bot.sendMessage(chatId, report + trackingMessage);
-
-    markSignalSent(chatId, signalKey);
-
-    if (saved) {
-      pendingTrades.set(lockKey, trade);
-    }
+    await saveTradeV2(trade);
 
     return true;
-  } finally {
-    signalLocks.delete(lockKey);
-  }
-}
-
-// ======================================================
-// 15. EVALUATE EXPIRED TRADES
-// ======================================================
-
-async function evaluateTrade(trade, lockKey) {
-  if (trade.status !== "OPEN") return;
-
-  if (Date.now() < trade.expiryTime) return;
-
-  try {
-    const quote = await getCurrentPrice(trade.marketKey);
-
-    const exitPrice = quote.price;
-    const entryPrice = trade.entryPrice;
-
-    let outcome = "DRAW";
-
-    if (trade.direction === "CALL") {
-      if (exitPrice > entryPrice) outcome = "WIN";
-      if (exitPrice < entryPrice) outcome = "LOSS";
-    } else if (trade.direction === "PUT") {
-      if (exitPrice < entryPrice) outcome = "WIN";
-      if (exitPrice > entryPrice) outcome = "LOSS";
-    }
-
-    const priceDifference = exitPrice - entryPrice;
-
-    trade.exitPrice = exitPrice;
-    trade.status = "CLOSED";
-    trade.result = outcome;
-    trade.evaluatedAt = Date.now();
-
-    const updatePayload = {
-      "Trade exit price": exitPrice,
-      "Trade status": "CLOSED",
-      "Trade result": outcome,
-      "Trade profit": priceDifference,
-      "Evaluated-at": new Date(trade.evaluatedAt).toISOString(),
-
-      "Exsit-price": exitPrice,
-      "Status": "CLOSED",
-      "Result": outcome,
-      "Profit": priceDifference
-    };
-
-    await supabaseUpdate(
-      trade.chatId,
-      trade.signalKey,
-      updatePayload
-    );
-
-    const digits = digitsForMarket(trade.symbol);
-
-    const message =
-      `📋 نتيجة الإشارة\n\n` +
-      `السوق: ${trade.marketName}\n` +
-      `الرمز: ${trade.symbol}\n` +
-      `الاتجاه: ${directionArabic(trade.direction)}\n\n` +
-      `سعر الدخول: ${round(entryPrice, digits)}\n` +
-      `سعر الخروج: ${round(exitPrice, digits)}\n\n` +
-      `النتيجة: ${outcome}\n` +
-      `فرق السعر: ${round(priceDifference, digits)}\n\n` +
-      `🕒 وقت التقييم: ${formatDate(trade.evaluatedAt)}\n` +
-      `📡 مصدر السعر: Twelve Data\n\n` +
-      `⚠️ نتيجة تقديرية وليست نتيجة منصة IQ Option.`;
-
-    await bot.sendMessage(trade.chatId, message);
-
-    pendingTrades.delete(lockKey);
 
   } catch (error) {
-    console.error(
-      "Trade evaluation error:",
-      error.response?.data || error.message
-    );
-
-    // لا نضع WIN أو LOSS عند تعذر جلب سعر الخروج.
-    // نعيد المحاولة في دورة التقييم التالية.
+    console.error("خطأ إرسال الإشارة:", error.message);
+    return false;
   }
 }
 
-async function runResultCheck() {
-  if (isResultCheckRunning) return;
 
-  isResultCheckRunning = true;
+// ======================================================
+// 21. تقييم الصفقة بعد انتهاء المدة
+// ======================================================
+
+async function evaluateTradeV2(signalKey) {
+  const trade = activeTradesV2.get(signalKey);
+
+  if (!trade || trade.result !== "PENDING") {
+    return;
+  }
+
+  if (Date.now() < trade.expiresAt) {
+    return;
+  }
+
+  let exitPrice;
 
   try {
-    for (const [lockKey, trade] of pendingTrades.entries()) {
-      if (Date.now() >= trade.expiryTime) {
-        await evaluateTrade(trade, lockKey);
-        await sleep(500);
+    exitPrice = await getCurrentPrice(trade.marketKey);
+  } catch (error) {
+    console.error(
+      "تعذر جلب سعر انتهاء الصفقة:",
+      error.message
+    );
+    return;
+  }
+
+  trade.exitPrice = exitPrice;
+
+  // فرق السعر يحسب وفق اتجاه الصفقة
+  const priceDifference =
+    trade.direction === "PUT"
+      ? trade.entryPrice - exitPrice
+      : exitPrice - trade.entryPrice;
+
+  trade.priceDifference = priceDifference;
+
+  if (priceDifference > 0) {
+    trade.result = "WIN";
+  } else if (priceDifference < 0) {
+    trade.result = "LOSS";
+  } else {
+    trade.result = "DRAW";
+  }
+
+  await updateTradeV2(trade);
+
+  const resultText = {
+    WIN: "🟢 رابحة وفق حركة السعر",
+    LOSS: "🔴 خاسرة وفق حركة السعر",
+    DRAW: "⚪ تعادل"
+  };
+
+  const report = [
+    "📋 نتيجة الصفقة",
+    "",
+    `السوق: ${trade.marketName}`,
+    `الاتجاه: ${trade.direction}`,
+    `سعر الدخول: ${formatPrice(trade.entryPrice)}`,
+    `سعر الانتهاء: ${formatPrice(exitPrice)}`,
+    `فرق السعر: ${formatPrice(priceDifference)}`,
+    "",
+    resultText[trade.result],
+    "",
+    "ملاحظة: النتيجة مبنية على مقارنة السعرين،",
+    "وليست حساباً للربح النقدي الفعلي أو عائد المنصة."
+  ].join("\n");
+
+  try {
+    await bot.sendMessage(trade.chatId, report);
+  } catch (error) {
+    console.error("تعذر إرسال تقرير النتيجة:", error.message);
+  }
+
+  activeTradesV2.delete(signalKey);
+}
+
+
+// ======================================================
+// 22. فحص الصفقات المنتهية
+// ======================================================
+
+async function checkExpiredTradesV2() {
+  for (const [signalKey, trade] of activeTradesV2.entries()) {
+    if (Date.now() >= trade.expiresAt) {
+      await evaluateTradeV2(signalKey);
+    }
+  }
+}
+
+
+// ======================================================
+// 23. الإحصائيات
+// ======================================================
+
+function getStatisticsV2(chatId) {
+  const trades = signalHistoryV2.filter(
+    trade =>
+      String(trade.chatId) === String(chatId) &&
+      trade.result !== "PENDING"
+  );
+
+  const wins = trades.filter(
+    trade => trade.result === "WIN"
+  ).length;
+
+  const losses = trades.filter(
+    trade => trade.result === "LOSS"
+  ).length;
+
+  const draws = trades.filter(
+    trade => trade.result === "DRAW"
+  ).length;
+
+  const total = wins + losses + draws;
+
+  const winRate = total > 0
+    ? (wins / total) * 100
+    : 0;
+
+  return {
+    total,
+    wins,
+    losses,
+    draws,
+    winRate
+  };
+}
+
+
+// ======================================================
+// 24. تحليل سوق وإرسال التقرير
+// ======================================================
+
+async function analyzeAndReportV2(chatId, marketKey) {
+  try {
+    const analysis = await analyzeMarket(marketKey, true);
+
+    await bot.sendMessage(
+      chatId,
+      buildReport(analysis)
+    );
+
+    return analysis;
+
+  } catch (error) {
+    console.error("Analysis Error:", error.message);
+
+    await bot.sendMessage(
+      chatId,
+      `تعذر تحليل السوق ${marketKey}.\nالسبب: ${error.message}`
+    );
+
+    return null;
+  }
+}
+
+
+// ======================================================
+// 25. تشغيل المراقبة
+// ======================================================
+
+async function monitorMarketsV2(chatId) {
+  if (monitorBusyV2) return;
+
+  monitorBusyV2 = true;
+
+  try {
+    for (const marketKey of Object.keys(MARKETS)) {
+      try {
+        const analysis = await analyzeMarket(marketKey);
+
+        if (
+          analysis.direction !== "WAIT" &&
+          analysis.score >= 70
+        ) {
+          await sendSignalV2(
+            chatId,
+            marketKey,
+            analysis
+          );
+        }
+
+      } catch (error) {
+        console.error(
+          `Monitoring Error (${marketKey}):`,
+          error.message
+        );
       }
     }
   } finally {
-    isResultCheckRunning = false;
+    monitorBusyV2 = false;
   }
 }
 
-function startResultMonitor() {
-  if (resultTimer) return;
 
-  resultTimer = setInterval(
-    runResultCheck,
-    CONFIG.RESULT_CHECK_INTERVAL
+function startMonitoringV2(chatId) {
+  stopMonitoringV2();
+
+  monitorTimerV2 = setInterval(
+    () => monitorMarketsV2(chatId),
+    MONITOR_INTERVAL_MS
   );
 
-  console.log("Trade result monitor started");
+  resultTimerV2 = setInterval(
+    () => checkExpiredTradesV2(),
+    RESULT_CHECK_INTERVAL_MS
+  );
+
+  monitorMarketsV2(chatId);
+
+  return true;
 }
 
-// ======================================================
-// 16. STATS AND HISTORY
-// ======================================================
 
-async function getUserTrades(chatId, limit = 100) {
-  return supabaseGet({
-    select: "*",
-    "Chat-id": `eq.${chatId}`,
-    order: "Trade entry time.desc",
-    limit: String(limit)
-  });
+function stopMonitoringV2() {
+  if (monitorTimerV2) {
+    clearInterval(monitorTimerV2);
+    monitorTimerV2 = null;
+  }
+
+  if (resultTimerV2) {
+    clearInterval(resultTimerV2);
+    resultTimerV2 = null;
+  }
+
+  return true;
 }
 
-function readTradeValue(row, newName, oldName) {
-  return row[newName] ?? row[oldName] ?? null;
-}
-
-bot.onText(/\/stats(?:@\w+)?/, async msg => {
-  const chatId = msg.chat.id;
-
-  if (!SUPABASE_ENABLED) {
-    await bot.sendMessage(chatId, "قاعدة Supabase غير مهيأة.");
-    return;
-  }
-
-  await bot.sendMessage(chatId, "⏳ جارٍ حساب الإحصائيات...");
-
-  try {
-    const rows = await getUserTrades(chatId, 1000);
-
-    const closed = rows.filter(row => {
-      const status = readTradeValue(
-        row, "Trade status", "Status"
-      );
-
-      return status === "CLOSED";
-    });
-
-    const wins = closed.filter(row =>
-      readTradeValue(row, "Trade result", "Result") === "WIN"
-    ).length;
-
-    const losses = closed.filter(row =>
-      readTradeValue(row, "Trade result", "Result") === "LOSS"
-    ).length;
-
-    const draws = closed.filter(row =>
-      readTradeValue(row, "Trade result", "Result") === "DRAW"
-    ).length;
-
-    const evaluated = wins + losses + draws;
-    const winRate = evaluated
-      ? wins / evaluated * 100
-      : 0;
-
-    const pending = rows.filter(row =>
-      readTradeValue(row, "Trade status", "Status") === "OPEN"
-    ).length;
-
-    const text =
-      `📊 إحصائيات SMART IQ SIGNALS 30\n\n` +
-      `إجمالي الصفقات المغلقة: ${closed.length}\n` +
-      `🟢 WIN: ${wins}\n` +
-      `🔴 LOSS: ${losses}\n` +
-      `🟡 DRAW: ${draws}\n` +
-      `⏳ قيد التقييم: ${pending}\n\n` +
-      `نسبة الفوز: ${winRate.toFixed(2)}%\n\n` +
-      `📡 الإحصائيات مبنية على نتائج Twelve Data المسجلة.`;
-
-    await bot.sendMessage(chatId, text);
-
-  } catch (error) {
-    console.error(
-      "Stats error:",
-      error.response?.data || error.message
-    );
-
-    await bot.sendMessage(
-      chatId,
-      "تعذر قراءة الإحصائيات من Supabase. راجع سجل Render."
-    );
-  }
-});
-
-bot.onText(/\/history(?:@\w+)?/, async msg => {
-  const chatId = msg.chat.id;
-
-  if (!SUPABASE_ENABLED) {
-    await bot.sendMessage(chatId, "قاعدة Supabase غير مهيأة.");
-    return;
-  }
-
-  try {
-    const rows = await getUserTrades(chatId, 10);
-
-    if (!rows.length) {
-      await bot.sendMessage(chatId, "لا توجد صفقات مسجلة حتى الآن.");
-      return;
-    }
-
-    let text = "📚 آخر 10 صفقات\n\n";
-
-    for (const row of rows) {
-      const market =
-        row.Symbol || row.Market || row["Market-key"] || "غير معروف";
-
-      const direction = readTradeValue(
-        row, "Trade direction", "Direction"
-      ) || "غير معروف";
-
-      const result = readTradeValue(
-        row, "Trade result", "Result"
-      ) || "غير معروف";
-
-      const entry = readTradeValue(
-        row, "Trade entry price", "Entry-price"
-      );
-
-      const exit = readTradeValue(
-        row, "Trade exit price", "Exsit-price"
-      );
-
-      const status = readTradeValue(
-        row, "Trade status", "Status"
-      ) || "غير معروف";
-
-      text += `السوق: ${market}\n`;
-      text += `الاتجاه: ${direction}\n`;
-      text += `الدخول: ${entry ?? "غير متاح"}\n`;
-      text += `الخروج: ${exit ?? "لم يتم"}\n`;
-      text += `الحالة: ${status}\n`;
-      text += `النتيجة: ${result}\n`;
-      text += `──────────────\n`;
-    }
-
-    await bot.sendMessage(chatId, text);
-
-  } catch (error) {
-    console.error(
-      "History error:",
-      error.response?.data || error.message
-    );
-
-    await bot.sendMessage(
-      chatId,
-      "تعذر قراءة سجل الصفقات من Supabase."
-    );
-  }
-});
 
 // ======================================================
-// 17. TELEGRAM COMMANDS
+// 26. أوامر Telegram
 // ======================================================
 
-bot.onText(/\/start(?:@\w+)?/, async msg => {
+bot.onText(/^\/start$/, async msg => {
   const chatId = msg.chat.id;
 
-  selectedMarketByChat.set(String(chatId), "GOLD");
-
-  const welcome =
-    `أهلاً بك في SMART IQ SIGNALS 30 - V3\n\n` +
-    `البوت جاهز لتحليل الأسواق وتسجيل نتائج الإشارات.\n\n` +
-    `الأوامر المتاحة:\n` +
-    `/markets - عرض الأسواق\n` +
-    `/market GOLD - اختيار السوق\n` +
-    `/analyze - تحليل السوق المختار\n` +
-    `/analyzeall - تحليل جميع الأسواق\n` +
-    `/startmonitor - بدء المراقبة\n` +
-    `/stopmonitor - إيقاف المراقبة\n` +
-    `/status - حالة المراقبة\n` +
-    `/stats - إحصائيات الصفقات\n` +
-    `/history - سجل الصفقات\n` +
-    `/myid - رقم المحادثة`;
+  const welcome = [
+    "مرحباً بك في SMART IQ SIGNALS 30 👋",
+    "",
+    "البوت يعمل الآن.",
+    "",
+    "الأوامر المتاحة:",
+    "/markets - عرض الأسواق",
+    "/market GOLD - اختيار السوق",
+    "/analyze - تحليل السوق المحدد",
+    "/analyzeall - تحليل جميع الأسواق",
+    "/startmonitor - تشغيل المراقبة",
+    "/stopmonitor - إيقاف المراقبة",
+    "/stats - إحصائيات النتائج",
+    "/history - آخر الإشارات",
+    "/status - حالة البوت",
+    "/myid - رقم المحادثة"
+  ].join("\n");
 
   await bot.sendMessage(chatId, welcome);
 });
 
-bot.onText(/\/myid(?:@\w+)?/, async msg => {
+
+bot.onText(/^\/myid$/, async msg => {
   await bot.sendMessage(
     msg.chat.id,
-    `رقم المحادثة: ${msg.chat.id}`
+    `رقم المحادثة:\n${msg.chat.id}`
   );
 });
 
-bot.onText(/\/markets(?:@\w+)?/, async msg => {
-  let text = "📊 الأسواق المتاحة:\n\n";
 
-  for (const [key, market] of Object.entries(MARKETS)) {
-    text += `${key} - ${market.name} (${market.symbol})\n`;
-  }
+bot.onText(/^\/markets$/, async msg => {
+  const lines = Object.entries(MARKETS).map(
+    ([key, market]) =>
+      `${key} - ${market.name} (${market.symbol})`
+  );
 
-  text += "\nلاختيار سوق اكتب مثلاً:\n/market GOLD";
-
-  await bot.sendMessage(msg.chat.id, text);
+  await bot.sendMessage(
+    msg.chat.id,
+    "📊 الأسواق المتاحة:\n\n" + lines.join("\n")
+  );
 });
 
-bot.onText(
-  /\/market(?:@\w+)?(?:\s+([A-Za-z0-9]+))?/,
-  async (msg, match) => {
-    const chatId = msg.chat.id;
-    const key = match[1] ? match[1].toUpperCase() : null;
 
-    if (!key) {
-      await bot.sendMessage(
-        chatId,
-        "اكتب اسم السوق بعد الأمر، مثال:\n/market GOLD"
-      );
-      return;
-    }
-
-    if (!MARKETS[key]) {
-      await bot.sendMessage(
-        chatId,
-        "السوق غير معروف. استخدم /markets."
-      );
-      return;
-    }
-
-    selectedMarketByChat.set(String(chatId), key);
-
-    await bot.sendMessage(
-      chatId,
-      `تم اختيار ${MARKETS[key].name} (${MARKETS[key].symbol})`
-    );
-  }
-);
-
-bot.onText(/\/analyze(?:@\w+)?/, async msg => {
+bot.onText(/^\/market(?:\s+([A-Za-z0-9_]+))?$/, async (msg, match) => {
   const chatId = msg.chat.id;
-  const key = getMarketKey(chatId);
+  const marketKey = match?.[1]?.toUpperCase();
 
-  await bot.sendMessage(chatId, "⏳ جارٍ تحليل السوق...");
-
-  try {
-    const result = await analyzeMarket(key, true);
-
-    if (result.signal) {
-      await sendSignalIfNew(chatId, result);
-    } else {
-      await bot.sendMessage(chatId, buildReport(result));
-    }
-  } catch (error) {
-    console.error("Analyze error:", key, error.message);
-
+  if (!marketKey) {
     await bot.sendMessage(
       chatId,
-      `تعذر تحليل ${MARKETS[key].name}:\n${error.message}`
+      `السوق المحدد حالياً: ${selectedMarketV2}\nاستخدم /market GOLD لتغيير السوق.`
     );
+    return;
   }
+
+  if (!MARKETS[marketKey]) {
+    await bot.sendMessage(
+      chatId,
+      "السوق غير موجود. استخدم /markets لعرض الأسواق."
+    );
+    return;
+  }
+
+  selectedMarketV2 = marketKey;
+
+  await bot.sendMessage(
+    chatId,
+    `تم اختيار السوق: ${MARKETS[marketKey].name}`
+  );
 });
 
-bot.onText(/\/analyzeall(?:@\w+)?/, async msg => {
+
+bot.onText(/^\/analyze$/, async msg => {
+  await analyzeAndReportV2(
+    msg.chat.id,
+    selectedMarketV2
+  );
+});
+
+
+bot.onText(/^\/analyzeall$/, async msg => {
   const chatId = msg.chat.id;
 
   await bot.sendMessage(
     chatId,
-    "⏳ جارٍ تحليل الأسواق الخمسة..."
+    "🔄 جارٍ تحليل جميع الأسواق..."
   );
 
-  for (const key of Object.keys(MARKETS)) {
-    try {
-      const result = await analyzeMarket(key, false);
-
-      if (result.signal) {
-        await sendSignalIfNew(chatId, result);
-      } else {
-        await bot.sendMessage(chatId, buildReport(result));
-      }
-    } catch (error) {
-      console.error("Analyze all error:", key, error.message);
-
-      await bot.sendMessage(
-        chatId,
-        `تعذر تحليل ${MARKETS[key].name}: ${error.message}`
-      );
-    }
-
-    await sleep(1200);
+  for (const marketKey of Object.keys(MARKETS)) {
+    await analyzeAndReportV2(chatId, marketKey);
   }
 });
 
-// ======================================================
-// 18. CENTRAL MONITOR
-// ======================================================
 
-async function runMonitorCycle() {
-  if (isMonitorRunning) return;
-
-  isMonitorRunning = true;
-
-  try {
-    const subscribers = [...monitorSubscribers];
-
-    if (!subscribers.length) return;
-
-    for (const key of Object.keys(MARKETS)) {
-      let result;
-
-      try {
-        result = await analyzeMarket(key, false);
-      } catch (error) {
-        console.error("Monitor error:", key, error.message);
-        continue;
-      }
-
-      for (const chatId of subscribers) {
-        try {
-          if (result.signal) {
-            await sendSignalIfNew(chatId, result);
-          }
-        } catch (error) {
-          console.error("Telegram send error:", error.message);
-        }
-      }
-
-      await sleep(500);
-    }
-  } finally {
-    isMonitorRunning = false;
-  }
-}
-
-function startCentralMonitor() {
-  if (monitorTimer) return;
-
-  monitorTimer = setInterval(
-    runMonitorCycle,
-    CONFIG.MONITOR_INTERVAL
-  );
-
-  console.log("Central monitor started");
-}
-
-function stopCentralMonitorIfUnused() {
-  if (monitorSubscribers.size === 0 && monitorTimer) {
-    clearInterval(monitorTimer);
-    monitorTimer = null;
-    console.log("Central monitor stopped");
-  }
-}
-
-bot.onText(/\/startmonitor(?:@\w+)?/, async msg => {
-  const chatId = String(msg.chat.id);
-
-  monitorSubscribers.add(chatId);
-  startCentralMonitor();
-
-  await bot.sendMessage(
-    chatId,
-    `✅ تم تفعيل المراقبة.\n\n` +
-    `الأسواق: خمسة أسواق\n` +
-    `دورة الفحص: كل 12 دقيقة\n` +
-    `مدة الصفقة المقترحة: دقيقة واحدة\n` +
-    `سيتم إرسال الإشارات المؤهلة فقط.\n\n` +
-    `لإيقافها استخدم /stopmonitor`
-  );
-
-  runMonitorCycle().catch(error =>
-    console.error("Initial monitor error:", error.message)
-  );
-});
-
-bot.onText(/\/stopmonitor(?:@\w+)?/, async msg => {
-  const chatId = String(msg.chat.id);
-
-  monitorSubscribers.delete(chatId);
-  stopCentralMonitorIfUnused();
-
-  await bot.sendMessage(
-    chatId,
-    "⏸ تم إيقاف المراقبة لهذا الحساب."
-  );
-});
-
-bot.onText(/\/status(?:@\w+)?/, async msg => {
-  const chatId = String(msg.chat.id);
-  const selected = getMarketKey(chatId);
-  const active = monitorSubscribers.has(chatId);
+bot.onText(/^\/startmonitor$/, async msg => {
+  startMonitoringV2(msg.chat.id);
 
   await bot.sendMessage(
     msg.chat.id,
-    `📊 حالة SMART IQ SIGNALS 30 - V3\n\n` +
-    `السوق المختار: ${MARKETS[selected].name}\n` +
-    `المراقبة: ${active ? "مفعلة" : "متوقفة"}\n` +
-    `المراقبة المركزية: ${monitorTimer ? "تعمل" : "متوقفة"}\n` +
-    `عدد المشتركين: ${monitorSubscribers.size}\n` +
-    `صفقات تنتظر التقييم: ${pendingTrades.size}\n` +
-    `قاعدة البيانات: ${SUPABASE_ENABLED ? "مهيأة" : "غير مهيأة"}\n` +
-    `دورة فحص الإشارات: 12 دقيقة`
+    "✅ تم تشغيل مراقبة الأسواق.\nسيتم فحص الفرص وإرسال الإشارات عند تحقق الشروط."
   );
 });
 
+
+bot.onText(/^\/stopmonitor$/, async msg => {
+  stopMonitoringV2();
+
+  await bot.sendMessage(
+    msg.chat.id,
+    "⏹️ تم إيقاف المراقبة."
+  );
+});
+
+
+bot.onText(/^\/stats$/, async msg => {
+  const stats = getStatisticsV2(msg.chat.id);
+
+  const message = [
+    "📊 إحصائيات SMART IQ SIGNALS 30",
+    "",
+    `إجمالي الصفقات المكتملة: ${stats.total}`,
+    `الرابحة: ${stats.wins}`,
+    `الخاسرة: ${stats.losses}`,
+    `التعادل: ${stats.draws}`,
+    `نسبة الفوز: ${stats.winRate.toFixed(2)}%`,
+    "",
+    "الإحصائيات تخص الصفقات المسجلة في ذاكرة التشغيل الحالية."
+  ].join("\n");
+
+  await bot.sendMessage(msg.chat.id, message);
+});
+
+
+bot.onText(/^\/history$/, async msg => {
+  const trades = signalHistoryV2
+    .filter(
+      trade =>
+        String(trade.chatId) === String(msg.chat.id)
+    )
+    .slice(-10)
+    .reverse();
+
+  if (!trades.length) {
+    await bot.sendMessage(
+      msg.chat.id,
+      "لا توجد إشارات مسجلة حتى الآن."
+    );
+    return;
+  }
+
+  const lines = trades.map((trade, index) => {
+    const result = {
+      PENDING: "قيد الانتظار",
+      WIN: "رابحة",
+      LOSS: "خاسرة",
+      DRAW: "تعادل"
+    }[trade.result];
+
+    return [
+      `${index + 1}. ${trade.marketName}`,
+      `${trade.direction} | ${result}`,
+      `الدخول: ${formatPrice(trade.entryPrice)}`
+    ].join("\n");
+  });
+
+  await bot.sendMessage(
+    msg.chat.id,
+    "📜 آخر الإشارات:\n\n" + lines.join("\n\n")
+  );
+});
+
+
+bot.onText(/^\/status$/, async msg => {
+  const message = [
+    "🤖 حالة SMART IQ SIGNALS 30",
+    "",
+    `السوق المحدد: ${selectedMarketV2}`,
+    `عدد الأسواق: ${Object.keys(MARKETS).length}`,
+    `الصفقات قيد المتابعة: ${activeTradesV2.size}`,
+    `المراقبة: ${monitorTimerV2 ? "تعمل" : "متوقفة"}`,
+    `Supabase: ${SUPABASE_ENABLED ? "الإعدادات موجودة" : "غير مهيأة"}`,
+    "مصدر الأسعار: Twelve Data",
+    "",
+    "وجود إعدادات Supabase لا يعني أن الاتصال تم اختباره بنجاح."
+  ].join("\n");
+
+  await bot.sendMessage(msg.chat.id, message);
+});
+
+
 // ======================================================
-// 19. ERROR HANDLERS
+// 27. معالجة أخطاء Telegram
 // ======================================================
 
 bot.on("polling_error", error => {
-  console.error("Telegram polling error:", error.message);
+  console.error(
+    "Telegram Polling Error:",
+    error.message
+  );
 });
 
 bot.on("error", error => {
-  console.error("Telegram bot error:", error.message);
+  console.error(
+    "Telegram Bot Error:",
+    error.message
+  );
 });
 
+
 // ======================================================
-// 20. HTTP SERVER FOR RENDER
+// 28. خادم Render
 // ======================================================
 
-const server = http.createServer((req, res) => {
-  res.writeHead(200, {
-    "Content-Type": "text/plain; charset=utf-8"
+const serverV2 = http.createServer((req, res) => {
+  if (req.url === "/" || req.url === "/health") {
+    res.writeHead(200, {
+      "Content-Type": "application/json"
+    });
+
+    res.end(JSON.stringify({
+      status: "online",
+      bot: "SMART IQ SIGNALS 30",
+      time: new Date().toISOString()
+    }));
+
+    return;
+  }
+
+  res.writeHead(404, {
+    "Content-Type": "application/json"
   });
 
-  res.end("SMART IQ SIGNALS 30 - V3 is running");
+  res.end(JSON.stringify({
+    error: "Not Found"
+  }));
 });
 
-server.listen(PORT, "0.0.0.0", () => {
-  console.log(`HTTP server listening on port ${PORT}`);
-  console.log("SMART IQ SIGNALS 30 V3 is online");
-
+serverV2.listen(PORT, "0.0.0.0", () => {
   console.log(
-    `Supabase: ${SUPABASE_ENABLED ? "configured" : "not configured"}`
+    `SMART IQ SIGNALS 30 listening on port ${PORT}`
   );
-
-  startResultMonitor();
 });
 
+
 // ======================================================
-// 21. SHUTDOWN
+// 29. إيقاف آمن
 // ======================================================
 
-function shutdown() {
-  console.log("Shutdown requested");
+function shutdownV2() {
+  console.log("Shutting down SMART IQ SIGNALS 30...");
 
-  if (monitorTimer) clearInterval(monitorTimer);
-  if (resultTimer) clearInterval(resultTimer);
+  stopMonitoringV2();
 
-  bot.stopPolling().catch(() => {});
+  serverV2.close(() => {
+    console.log("HTTP server closed.");
+    process.exit(0);
+  });
 
-  server.close(() => process.exit(0));
-
-  setTimeout(() => process.exit(0), 5000).unref();
+  setTimeout(() => {
+    process.exit(1);
+  }, 10000).unref();
 }
 
-process.on("SIGTERM", shutdown);
-process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdownV2);
+process.on("SIGINT", shutdownV2);
+
+console.log("SMART IQ SIGNALS 30 started successfully.");
