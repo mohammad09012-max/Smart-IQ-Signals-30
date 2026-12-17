@@ -44,8 +44,11 @@ const MIN_ADX = 16;
 const MIN_SIGNAL_SCORE = 65;
 const MIN_SCORE_DIFFERENCE = 5;
 
-// فلتر نطاق الدعم والمقاومة
 const RANGE_ATR_MULTIPLIER = 1.2;
+
+// تقييم الإشارة بعد 60 ثانية
+const RESULT_WAIT_MS = 60000;
+const pendingEvaluations = new Set();
 
 // =====================================
 // 2. جلب الشموع المكتملة
@@ -116,7 +119,38 @@ async function getCandles(marketKey) {
 }
 
 // =====================================
-// 3. EMA
+// 3. جلب السعر المباشر
+// =====================================
+
+async function getLatestPrice(symbol) {
+  const response = await axios.get(
+    `${API_URL}/price`,
+    {
+      params: {
+        symbol,
+        apikey: API_KEY
+      },
+      timeout: 20000
+    }
+  );
+
+  if (response.data?.status === "error") {
+    throw new Error(
+      response.data.message || "تعذر جلب السعر المباشر."
+    );
+  }
+
+  const price = Number(response.data?.price);
+
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error("السعر المباشر غير صالح.");
+  }
+
+  return price;
+}
+
+// =====================================
+// 4. EMA
 // =====================================
 
 function calculateEMA(prices, period) {
@@ -138,7 +172,7 @@ function calculateEMA(prices, period) {
 }
 
 // =====================================
-// 4. RSI بطريقة Wilder
+// 5. RSI بطريقة Wilder
 // =====================================
 
 function calculateRSI(prices, period = 14) {
@@ -179,7 +213,7 @@ function calculateRSI(prices, period = 14) {
 }
 
 // =====================================
-// 5. ADX و DI بطريقة Wilder
+// 6. ADX و DI بطريقة Wilder
 // =====================================
 
 function calculateADX(candles, period = 14) {
@@ -278,7 +312,7 @@ function calculateADX(candles, period = 14) {
 }
 
 // =====================================
-// 6. Stochastic
+// 7. Stochastic
 // =====================================
 
 function calculateStochastic(
@@ -306,6 +340,7 @@ function calculateStochastic(
 
   for (let i = smoothK - 1; i < rawK.length; i++) {
     const values = rawK.slice(i - smoothK + 1, i + 1);
+
     kValues.push(
       values.reduce((a, b) => a + b, 0) / smoothK
     );
@@ -315,6 +350,7 @@ function calculateStochastic(
 
   for (let i = smoothD - 1; i < kValues.length; i++) {
     const values = kValues.slice(i - smoothD + 1, i + 1);
+
     dValues.push(
       values.reduce((a, b) => a + b, 0) / smoothD
     );
@@ -333,7 +369,7 @@ function calculateStochastic(
 }
 
 // =====================================
-// 7. Bollinger Bands
+// 8. Bollinger Bands
 // =====================================
 
 function calculateBollinger(prices, period = 20) {
@@ -368,7 +404,7 @@ function calculateBollinger(prices, period = 20) {
 }
 
 // =====================================
-// 8. ATR بطريقة Wilder
+// 9. ATR بطريقة Wilder
 // =====================================
 
 function calculateATR(candles, period = 14) {
@@ -401,7 +437,7 @@ function calculateATR(candles, period = 14) {
 }
 
 // =====================================
-// 9. استخراج الدعم والمقاومة
+// 10. استخراج الدعم والمقاومة
 // =====================================
 
 function extractPivotLevels(candles) {
@@ -456,7 +492,6 @@ function calculateSupportResistance(candles, price, atr) {
       ? resistance - support
       : null;
 
-  // نطاق ضيق مقارنة بالتذبذب
   const tightRange =
     rangeWidth !== null &&
     rangeWidth > 0 &&
@@ -486,7 +521,7 @@ function calculateSupportResistance(candles, price, atr) {
 }
 
 // =====================================
-// 10. اختراق وإعادة اختبار صارمان
+// 11. اختراق وإعادة اختبار صارمان
 // =====================================
 
 function detectBreakoutRetest(candles, atr) {
@@ -510,13 +545,9 @@ function detectBreakoutRetest(candles, atr) {
 
   if (n < 30) return result;
 
-  // آخر شمعة مكتملة هي شمعة إعادة الاختبار.
   const latest = candles[n - 1];
-
-  // نافذة البحث عن الاختراق السابق.
   const recentStart = Math.max(10, n - 9);
 
-  // المستويات مستخرجة من بيانات تسبق نافذة الاختراق.
   const historical = candles.slice(0, recentStart);
   const levels = extractPivotLevels(historical);
 
@@ -533,28 +564,21 @@ function detectBreakoutRetest(candles, atr) {
   const callCandidates = [];
   const putCandidates = [];
 
-  // -------------------------------------
-  // CALL: اختراق المقاومة وإعادة اختبارها
-  // -------------------------------------
-
   if (latest.close > latest.open) {
     for (const level of levels.resistances) {
       for (let j = recentStart; j < n - 1; j++) {
         const breakout = candles[j];
 
-        // يجب أن تغلق شمعة الاختراق فوق المستوى.
         if (breakout.close <= level + breakoutBuffer) {
           continue;
         }
 
-        // يجب أن تبقى الشموع اللاحقة فوق المستوى.
         const heldAbove = candles
           .slice(j + 1, n - 1)
           .every(c => c.close > level);
 
         if (!heldAbove) continue;
 
-        // آخر شمعة يجب أن تلمس المستوى وتغلق فوقه.
         const touched = latest.low <= level + retestTolerance;
         const closedAbove = latest.close > level;
 
@@ -570,28 +594,21 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
-  // -------------------------------------
-  // PUT: كسر الدعم وإعادة اختباره
-  // -------------------------------------
-
   if (latest.close < latest.open) {
     for (const level of levels.supports) {
       for (let j = recentStart; j < n - 1; j++) {
         const breakout = candles[j];
 
-        // يجب أن تغلق شمعة الكسر تحت المستوى.
         if (breakout.close >= level - breakoutBuffer) {
           continue;
         }
 
-        // يجب أن تبقى الشموع اللاحقة تحت المستوى.
         const heldBelow = candles
           .slice(j + 1, n - 1)
           .every(c => c.close < level);
 
         if (!heldBelow) continue;
 
-        // آخر شمعة تلمس المستوى وتغلق تحته.
         const touched = latest.high >= level - retestTolerance;
         const closedBelow = latest.close < level;
 
@@ -607,7 +624,6 @@ function detectBreakoutRetest(candles, atr) {
     }
   }
 
-  // اختيار أحدث تأكيد فقط.
   if (callCandidates.length && putCandidates.length) {
     result.conflict = true;
     return result;
@@ -647,7 +663,7 @@ function detectBreakoutRetest(candles, atr) {
 }
 
 // =====================================
-// 11. فلتر التقلبات
+// 12. فلتر التقلبات
 // =====================================
 
 function checkVolatility(candles) {
@@ -680,7 +696,7 @@ function checkVolatility(candles) {
 }
 
 // =====================================
-// 12. الاتجاه الأكبر EMA 50/200
+// 13. الاتجاه الأكبر EMA 50/200
 // =====================================
 
 function calculateHigherTrend(ema50, ema200, currentPrice) {
@@ -711,7 +727,7 @@ function calculateHigherTrend(ema50, ema200, currentPrice) {
 }
 
 // =====================================
-// 13. تقييم الإشارات
+// 14. تقييم الإشارات
 // =====================================
 
 function calculateSignalScores(data) {
@@ -818,7 +834,7 @@ function calculateSignalScores(data) {
 }
 
 // =====================================
-// 14. تحليل السوق
+// 15. تحليل السوق
 // =====================================
 
 async function analyzeMarket(marketKey) {
@@ -882,7 +898,6 @@ async function analyzeMarket(marketKey) {
   let signal = "NO SIGNAL";
   let reason = "الشروط غير مكتملة.";
 
-  // لا نقبل تأكيدين متعارضين
   if (breakoutRetest.conflict) {
     reason = "تعارض في تأكيد الاختراق؛ تم منع الإشارة.";
 
@@ -967,7 +982,7 @@ async function analyzeMarket(marketKey) {
 }
 
 // =====================================
-// 15. تنسيق التقرير
+// 16. تنسيق التقرير
 // =====================================
 
 function formatAnalysis(r) {
@@ -1080,7 +1095,129 @@ ${reasonList}
 }
 
 // =====================================
-// 16. إرسال التحليل
+// 17. نظام تقييم الإشارة بعد 60 ثانية
+// =====================================
+
+async function sendSignalAndTrack(chatId, result, signalKey) {
+  if (pendingEvaluations.has(signalKey)) return;
+
+  pendingEvaluations.add(signalKey);
+
+  let entryPrice;
+
+  try {
+    // جلب سعر الدخول المباشر
+    entryPrice = await getLatestPrice(result.market.symbol);
+
+    await bot.sendMessage(
+      chatId,
+      "🔔 إشارة جديدة\n\n" +
+      formatAnalysis(result) +
+      `\n\n📍 سعر بدء التقييم المباشر: ${entryPrice}`
+    );
+
+  } catch (error) {
+    pendingEvaluations.delete(signalKey);
+
+    console.error("Signal tracking start error:", error);
+
+    await bot.sendMessage(
+      chatId,
+      "⚠️ صدرت إشارة، لكن تعذر بدء تقييمها التلقائي.\n" +
+      `السبب: ${error.message}\n\n` +
+      formatAnalysis(result)
+    );
+
+    return;
+  }
+
+  // الانتظار 60 ثانية
+  setTimeout(async () => {
+    try {
+      const exitPrice = await getLatestPrice(
+        result.market.symbol
+      );
+
+      const difference = exitPrice - entryPrice;
+
+      let outcomeText;
+
+      if (Math.abs(difference) < 0.00000001) {
+        outcomeText = "⚪ متعادلة";
+
+      } else if (
+        result.signal === "CALL" && difference > 0
+      ) {
+        outcomeText = "🟢 رابحة تجريبياً";
+
+      } else if (
+        result.signal === "PUT" && difference < 0
+      ) {
+        outcomeText = "🟢 رابحة تجريبياً";
+
+      } else {
+        outcomeText = "🔴 خاسرة تجريبياً";
+      }
+
+      const direction = difference > 0
+        ? "صعود"
+        : difference < 0
+          ? "هبوط"
+          : "دون تغيير";
+
+      const report = `
+📊 نتيجة تقييم الإشارة
+
+${outcomeText}
+
+السوق: ${result.market.name}
+الرمز: ${result.market.symbol}
+
+الاتجاه: ${result.signal}
+
+سعر بداية التقييم:
+${entryPrice.toFixed(5)}
+
+السعر بعد 60 ثانية:
+${exitPrice.toFixed(5)}
+
+حركة السعر: ${direction}
+مقدار التغير: ${Math.abs(difference).toFixed(5)}
+
+مدة التقييم: 60 ثانية
+
+⚠️ هذه نتيجة مقارنة سعرية تجريبية،
+وليست نتيجة تسوية فعلية لدى منصة التداول.
+      `;
+
+      console.log(
+        "Signal evaluation:",
+        signalKey,
+        entryPrice,
+        exitPrice,
+        outcomeText
+      );
+
+      await bot.sendMessage(chatId, report);
+
+    } catch (error) {
+      console.error("Signal evaluation error:", error);
+
+      await bot.sendMessage(
+        chatId,
+        "⚠️ تعذر تقييم الإشارة بعد 60 ثانية.\n" +
+        `السبب: ${error.message}`
+      );
+
+    } finally {
+      pendingEvaluations.delete(signalKey);
+    }
+
+  }, RESULT_WAIT_MS);
+}
+
+// =====================================
+// 18. إرسال التحليل
 // =====================================
 
 async function sendAnalysis(chatId) {
@@ -1092,10 +1229,22 @@ async function sendAnalysis(chatId) {
 
     const result = await analyzeMarket(selectedMarket);
 
-    await bot.sendMessage(
-      chatId,
-      formatAnalysis(result)
-    );
+    if (result.signal !== "NO SIGNAL") {
+      const signalKey =
+        `${result.marketKey}_${result.signal}_${result.candleTime}`;
+
+      await sendSignalAndTrack(
+        chatId,
+        result,
+        signalKey
+      );
+
+    } else {
+      await bot.sendMessage(
+        chatId,
+        formatAnalysis(result)
+      );
+    }
 
   } catch (error) {
     console.error("Analysis error:", error);
@@ -1108,7 +1257,7 @@ async function sendAnalysis(chatId) {
 }
 
 // =====================================
-// 17. أوامر Telegram
+// 19. أوامر Telegram
 // =====================================
 
 bot.on("message", msg => {
@@ -1133,6 +1282,8 @@ bot.onText(/^\/start(?:@\w+)?$/, async msg => {
 
 مدة التحليل: دقيقة واحدة.
 مصدر البيانات: Twelve Data.
+
+يتم تقييم الإشارات تلقائياً بعد 60 ثانية.
   `);
 });
 
@@ -1171,11 +1322,12 @@ bot.onText(/^\/status(?:@\w+)?$/, async msg => {
 ✅ إعادة اختبار في آخر شمعة مكتملة
 ✅ منع التأكيد المتعارض
 ✅ فلتر ضيق الدعم والمقاومة
+✅ تقييم تلقائي بعد 60 ثانية
   `);
 });
 
 // =====================================
-// 18. قائمة الأسواق
+// 20. قائمة الأسواق
 // =====================================
 
 function getMarketsKeyboard() {
@@ -1220,7 +1372,7 @@ bot.onText(/^\/markets(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 19. اختيار السوق
+// 21. اختيار السوق
 // =====================================
 
 bot.on("callback_query", async query => {
@@ -1255,7 +1407,7 @@ bot.on("callback_query", async query => {
 });
 
 // =====================================
-// 20. بدء المراقبة
+// 22. بدء المراقبة
 // =====================================
 
 bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
@@ -1296,9 +1448,10 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
         if (signalKey !== lastSignalKey) {
           lastSignalKey = signalKey;
 
-          await bot.sendMessage(
+          await sendSignalAndTrack(
             destination,
-            "🔔 إشارة جديدة\n\n" + formatAnalysis(result)
+            result,
+            signalKey
           );
         }
       }
@@ -1323,6 +1476,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
           `⚠️ تعذر جلب البيانات: ${error.message}`
         );
       }
+
     } finally {
       isChecking = false;
     }
@@ -1331,7 +1485,7 @@ bot.onText(/^\/startmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 21. إيقاف المراقبة
+// 23. إيقاف المراقبة
 // =====================================
 
 bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
@@ -1349,7 +1503,7 @@ bot.onText(/^\/stopmonitor(?:@\w+)?$/, async msg => {
 });
 
 // =====================================
-// 22. معالجة أخطاء Telegram
+// 24. معالجة أخطاء Telegram
 // =====================================
 
 bot.on("polling_error", error => {
@@ -1374,7 +1528,7 @@ bot.getMe()
   });
 
 // =====================================
-// 23. خادم Render
+// 25. خادم Render
 // =====================================
 
 const server = http.createServer((req, res) => {
