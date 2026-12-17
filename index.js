@@ -306,6 +306,20 @@ function checkRetestCandle(candle, direction, atr) {
   };
 }
 
+/*
+ * كاشف الاختراق وإعادة الاختبار - النسخة المطورة
+ *
+ * CALL:
+ * 1. إغلاق فوق مقاومة معروفة قبل الاختراق.
+ * 2. مراقبة جميع الشموع بعد الاختراق.
+ * 3. إذا أغلق السعر أسفل المستوى بهامش الفشل، يلغى الاختراق.
+ * 4. يجب أن يحدث لمس للمستوى.
+ * 5. يجب أن يبقى الإغلاق الأخير فوق المستوى.
+ * 6. يجب أن تكون شمعة التأكيد صاعدة وتحقق شروط الجسم.
+ *
+ * PUT: نفس الشروط بالعكس.
+ */
+
 function detectBreakoutRetest(candles, atr, marketKey) {
   const latestIndex = candles.length - 1;
   const latest = candles[latestIndex];
@@ -324,13 +338,14 @@ function detectBreakoutRetest(candles, atr, marketKey) {
 
   const empty = {
     direction: null,
+    status: "NO_SETUP",
     level: null,
     levelType: null,
     breakoutTime: null,
     retestTime: latest.datetime,
     age: null,
     distance: null,
-    maxDistance: atr * MAX_ENTRY_DISTANCE_ATR,
+    maxDistance: atr ? atr * MAX_ENTRY_DISTANCE_ATR : 0,
     candleCheck: null,
     checks: { ...emptyChecks },
     reason: "لم يتم العثور على اختراق مؤكد حديث",
@@ -340,13 +355,13 @@ function detectBreakoutRetest(candles, atr, marketKey) {
   if (!atr || candles.length < 30) return empty;
 
   const candidates = [];
+  const firstIndex = Math.max(10, latestIndex - MAX_RETEST_AGE);
 
-  const firstIndex = Math.max(
-    10,
-    latestIndex - MAX_RETEST_AGE
-  );
-
-  for (let breakoutIndex = firstIndex; breakoutIndex < latestIndex; breakoutIndex++) {
+  for (
+    let breakoutIndex = firstIndex;
+    breakoutIndex < latestIndex;
+    breakoutIndex++
+  ) {
     const breakout = candles[breakoutIndex];
     const previous = candles[breakoutIndex - 1];
 
@@ -357,13 +372,10 @@ function detectBreakoutRetest(candles, atr, marketKey) {
     for (const level of knownLevels) {
       const buffer = atr * 0.05;
       const touchTolerance = atr * 0.15;
-      const age = latestIndex - breakoutIndex;
 
       let direction;
-      let brokeLevel;
-      let heldBeyondLevel;
-      let touched;
       let levelType;
+      let brokeLevel;
 
       if (level.type === "RESISTANCE") {
         direction = "CALL";
@@ -372,12 +384,6 @@ function detectBreakoutRetest(candles, atr, marketKey) {
         brokeLevel =
           previous.close <= level.price + buffer &&
           breakout.close > level.price + buffer;
-
-        heldBeyondLevel = latest.close > level.price;
-
-        touched =
-          latest.low <= level.price + touchTolerance &&
-          latest.high >= level.price - touchTolerance;
       } else {
         direction = "PUT";
         levelType = "الدعم السابق الذي تم كسره";
@@ -385,23 +391,78 @@ function detectBreakoutRetest(candles, atr, marketKey) {
         brokeLevel =
           previous.close >= level.price - buffer &&
           breakout.close < level.price - buffer;
-
-        heldBeyondLevel = latest.close < level.price;
-
-        touched =
-          latest.high >= level.price - touchTolerance &&
-          latest.low <= level.price + touchTolerance;
       }
 
       if (!brokeLevel) continue;
 
-      const candleCheck = checkRetestCandle(latest, direction, atr);
+      const age = latestIndex - breakoutIndex;
+      const key =
+        `${marketKey}:${direction}:${level.price}:${breakout.datetime}`;
+
+      let failedBreakout = false;
+      let retestTouch = false;
+      let failureTime = null;
+      let touchTime = null;
+
+      // مراجعة كل الشموع بعد الاختراق حتى الشمعة الأخيرة.
+      for (
+        let candleIndex = breakoutIndex + 1;
+        candleIndex <= latestIndex;
+        candleIndex++
+      ) {
+        const candle = candles[candleIndex];
+
+        if (direction === "CALL") {
+          // إغلاق واضح أسفل المقاومة السابقة يعني فشل الاختراق.
+          if (candle.close < level.price - buffer) {
+            failedBreakout = true;
+            failureTime = candle.datetime;
+            break;
+          }
+
+          const touched =
+            candle.low <= level.price + touchTolerance &&
+            candle.high >= level.price - touchTolerance;
+
+          if (touched && !retestTouch) {
+            retestTouch = true;
+            touchTime = candle.datetime;
+          }
+        } else {
+          // إغلاق واضح أعلى الدعم السابق يعني فشل الكسر.
+          if (candle.close > level.price + buffer) {
+            failedBreakout = true;
+            failureTime = candle.datetime;
+            break;
+          }
+
+          const touched =
+            candle.high >= level.price - touchTolerance &&
+            candle.low <= level.price + touchTolerance;
+
+          if (touched && !retestTouch) {
+            retestTouch = true;
+            touchTime = candle.datetime;
+          }
+        }
+      }
+
+      const heldBeyondLevel = direction === "CALL"
+        ? latest.close > level.price
+        : latest.close < level.price;
+
+      const candleCheck = checkRetestCandle(
+        latest,
+        direction,
+        atr
+      );
+
       const distance = Math.abs(latest.close - level.price);
       const maxDistance = atr * MAX_ENTRY_DISTANCE_ATR;
 
       const checks = {
         breakout: true,
-        retestTouch: touched,
+        retestTouch,
         heldBeyondLevel,
         candleDirection: candleCheck.validDirection,
         candleBody: candleCheck.validBody,
@@ -410,82 +471,101 @@ function detectBreakoutRetest(candles, atr, marketKey) {
         age: age >= 1 && age <= MAX_RETEST_AGE
       };
 
-      const key = `${marketKey}:${direction}:${level.price}:${breakout.datetime}`;
+      let status;
+      let reason;
+
+      if (failedBreakout) {
+        status = "FAILED_BREAKOUT";
+        reason = direction === "CALL"
+          ? `اختراق صاعد فاشل: عاد السعر وأغلق أسفل المستوى عند ${failureTime}`
+          : `اختراق هابط فاشل: عاد السعر وأغلق أعلى المستوى عند ${failureTime}`;
+      } else if (!retestTouch) {
+        status = "WAITING_FOR_RETEST";
+        reason = "اختراق مؤكد، ولم تحدث ملامسة للمستوى بعد؛ ننتظر إعادة الاختبار";
+      } else if (!heldBeyondLevel) {
+        status = "FAILED_BREAKOUT";
+        reason = direction === "CALL"
+          ? "فشل الاختراق الصاعد: الإغلاق الأخير عاد أسفل مستوى المقاومة"
+          : "فشل الاختراق الهابط: الإغلاق الأخير عاد أعلى مستوى الدعم";
+      } else if (
+        checks.candleDirection &&
+        checks.candleBody &&
+        checks.candleRatio &&
+        !checks.entryDistance
+      ) {
+        status = "MISSED_ENTRY";
+        reason = "اكتملت شروط إعادة الاختبار، لكن السعر ابتعد عن نقطة الدخول";
+      } else if (
+        checks.retestTouch &&
+        checks.heldBeyondLevel &&
+        checks.candleDirection &&
+        checks.candleBody &&
+        checks.candleRatio &&
+        checks.entryDistance &&
+        checks.age
+      ) {
+        status = "VALID_RETEST";
+        reason = "اختراق وإعادة اختبار مستوفيان للشروط";
+      } else {
+        status = "RETEST_IN_PROGRESS";
+        reason = "حدثت ملامسة للمستوى، لكن شمعة التأكيد لم تستوفِ جميع الشروط";
+      }
+
+      if (failedBreakout) {
+        addToLimitedSet(missedBreakoutKeys, key);
+      }
+
+      if (status === "MISSED_ENTRY") {
+        addToLimitedSet(missedBreakoutKeys, key);
+        waitingForFreshBreakout.add(`${marketKey}:${direction}`);
+      }
 
       candidates.push({
-        direction,
+        direction: status === "VALID_RETEST" ? direction : null,
+        detectedDirection: direction,
+        status,
         level: level.price,
         levelType,
         breakoutTime: breakout.datetime,
-        retestTime: latest.datetime,
+        retestTime: touchTime || latest.datetime,
         age,
         distance,
         maxDistance,
         candleCheck,
         checks,
         key,
-        reason: "تم العثور على اختراق سابق، ويجري فحص شروط إعادة الاختبار"
+        failureTime,
+        reason
       });
     }
   }
 
   if (!candidates.length) return empty;
 
+  // نختار أحدث محاولة أولاً، ثم الأقرب إلى المستوى عند التساوي.
   candidates.sort((a, b) => {
-    const aValid = Object.values(a.checks).filter(Boolean).length;
-    const bValid = Object.values(b.checks).filter(Boolean).length;
-
-    if (aValid !== bValid) return bValid - aValid;
+    if (a.age !== b.age) return a.age - b.age;
     return a.distance - b.distance;
   });
 
   for (const candidate of candidates) {
     if (missedBreakoutKeys.has(candidate.key)) continue;
 
-    const checks = candidate.checks;
-    const allPassed = Object.values(checks).every(Boolean);
-
-    if (allPassed) {
+    if (candidate.status === "VALID_RETEST") {
       waitingForFreshBreakout.delete(
-        `${marketKey}:${candidate.direction}`
+        `${marketKey}:${candidate.detectedDirection}`
       );
 
-      return {
-        ...candidate,
-        reason: "اختراق وإعادة اختبار مستوفيان للشروط"
-      };
+      return candidate;
     }
 
-    if (
-      checks.age &&
-      checks.retestTouch &&
-      checks.heldBeyondLevel &&
-      checks.candleDirection &&
-      checks.candleBody &&
-      checks.candleRatio &&
-      !checks.entryDistance
-    ) {
-      addToLimitedSet(missedBreakoutKeys, candidate.key);
-      waitingForFreshBreakout.add(
-        `${marketKey}:${candidate.direction}`
-      );
-    }
-
-    const failed = Object.entries(checks)
-      .filter(([, passed]) => !passed)
-      .map(([name]) => name);
-
-    return {
-      ...candidate,
-      direction: null,
-      reason: "تم رصد اختراق، لكن بعض شروط إعادة الاختبار لم تتحقق",
-      failedChecks: failed
-    };
+    return candidate;
   }
 
   return {
     ...empty,
-    reason: "تم تجاهل اختراق سبق تسجيله؛ ننتظر اختراقاً جديداً"
+    status: "WAITING_FOR_NEW_BREAKOUT",
+    reason: "تم تجاهل محاولة سابقة؛ ننتظر اختراقاً جديداً"
   };
 }
 
@@ -732,6 +812,20 @@ function checkLabel(value) {
   return value ? "✅ ناجح" : "❌ فاشل";
 }
 
+function getSetupStatusArabic(status) {
+  const labels = {
+    NO_SETUP: "لا يوجد اختراق حديث",
+    WAITING_FOR_RETEST: "اختراق مؤكد - انتظار إعادة الاختبار",
+    RETEST_IN_PROGRESS: "إعادة الاختبار قيد التحقق",
+    VALID_RETEST: "إعادة اختبار مستوفية للشروط",
+    FAILED_BREAKOUT: "اختراق فاشل - تم إلغاء السيناريو",
+    MISSED_ENTRY: "فرصة فائتة - السعر ابتعد عن نقطة الدخول",
+    WAITING_FOR_NEW_BREAKOUT: "انتظار اختراق جديد"
+  };
+
+  return labels[status] || "حالة غير محددة";
+}
+
 function buildReport(result) {
   const i = result.indicators;
   const s = result.structure;
@@ -767,7 +861,9 @@ function buildReport(result) {
     `المقاومة: ${s.resistance === null ? "غير متاحة" : round(s.resistance, 5)}`,
     "",
     "🔎 تشخيص الاختراق وإعادة الاختبار",
-    `النتيجة: ${setup.reason}`,
+    `حالة المحاولة: ${getSetupStatusArabic(setup.status)}`,
+    `التفصيل: ${setup.reason}`,
+    `الاتجاه المرصود: ${setup.detectedDirection || "غير محدد"}`,
     `المستوى: ${setup.level === null ? "غير متاح" : round(setup.level, 5)}`,
     `نوع المستوى: ${setup.levelType || "غير محدد"}`,
     `وقت الاختراق: ${setup.breakoutTime || "غير متاح"}`,
@@ -786,6 +882,10 @@ function buildReport(result) {
     `مسافة الدخول: ${checkLabel(checks.entryDistance)}`,
     `عمر الاختراق: ${checkLabel(checks.age)}`
   ];
+
+  if (setup.failureTime) {
+    lines.push(`وقت فشل الاختراق: ${setup.failureTime}`);
+  }
 
   if (setup.candleCheck) {
     lines.push(
