@@ -896,13 +896,15 @@ function calculateSupportResistance(candles, currentPrice) {
     ? levels.resistances[0].price
     : null;
 
-  const supportDistance = support !== null
-    ? ((currentPrice - support) / currentPrice) * 100
-    : null;
+  const supportDistance =
+    support !== null && currentPrice > 0
+      ? ((currentPrice - support) / currentPrice) * 100
+      : null;
 
-  const resistanceDistance = resistance !== null
-    ? ((resistance - currentPrice) / currentPrice) * 100
-    : null;
+  const resistanceDistance =
+    resistance !== null && currentPrice > 0
+      ? ((resistance - currentPrice) / currentPrice) * 100
+      : null;
 
   const atr = calculateATR(candles, 14);
 
@@ -913,16 +915,20 @@ function calculateSupportResistance(candles, currentPrice) {
 
   const tightRange =
     rangeWidth !== null &&
+    rangeWidth > 0 &&
     Number.isFinite(atr) &&
+    atr > 0 &&
     rangeWidth < atr * 1.2;
 
   const nearSupport =
     support !== null &&
-    Math.abs(currentPrice - support) <= levels.threshold;
+    support <= currentPrice &&
+    currentPrice - support <= levels.threshold;
 
   const nearResistance =
     resistance !== null &&
-    Math.abs(resistance - currentPrice) <= levels.threshold;
+    resistance >= currentPrice &&
+    resistance - currentPrice <= levels.threshold;
 
   return {
     support,
