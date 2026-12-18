@@ -766,11 +766,19 @@ function calculateIndicators(candles) {
 // 7. استخراج القمم والقيعان
 // ======================================================
 
+
 function extractPivotLevels(candles, left = 3, right = 3) {
   const supports = [];
   const resistances = [];
 
-  if (!Array.isArray(candles) || candles.length < left + right + 5) {
+  if (
+    !Array.isArray(candles) ||
+    !Number.isInteger(left) ||
+    !Number.isInteger(right) ||
+    left < 1 ||
+    right < 1 ||
+    candles.length < left + right + 5
+  ) {
     return { supports, resistances };
   }
 
@@ -781,24 +789,57 @@ function extractPivotLevels(candles, left = 3, right = 3) {
   ) {
     const current = candles[i];
 
+    const currentHigh = Number(current.high);
+    const currentLow = Number(current.low);
+
+    if (
+      !Number.isFinite(currentHigh) ||
+      !Number.isFinite(currentLow) ||
+      currentHigh <= 0 ||
+      currentLow <= 0 ||
+      currentHigh < currentLow
+    ) {
+      continue;
+    }
+
     let isPivotHigh = true;
     let isPivotLow = true;
 
-    for (let j = i - left; j <= i + right; j++) {
+    for (
+      let j = i - left;
+      j <= i + right;
+      j++
+    ) {
       if (j === i) continue;
 
-      if (candles[j].high >= current.high) {
+      const high = Number(candles[j].high);
+      const low = Number(candles[j].low);
+
+      if (
+        !Number.isFinite(high) ||
+        !Number.isFinite(low)
+      ) {
+        isPivotHigh = false;
+        isPivotLow = false;
+        break;
+      }
+
+      if (high >= currentHigh) {
         isPivotHigh = false;
       }
 
-      if (candles[j].low <= current.low) {
+      if (low <= currentLow) {
         isPivotLow = false;
+      }
+
+      if (!isPivotHigh && !isPivotLow) {
+        break;
       }
     }
 
     if (isPivotHigh) {
       resistances.push({
-        price: current.high,
+        price: currentHigh,
         time: current.time,
         index: i
       });
@@ -806,14 +847,17 @@ function extractPivotLevels(candles, left = 3, right = 3) {
 
     if (isPivotLow) {
       supports.push({
-        price: current.low,
+        price: currentLow,
         time: current.time,
         index: i
       });
     }
   }
 
-  return { supports, resistances };
+  return {
+    supports,
+    resistances
+  };
 }
 
 
