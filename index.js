@@ -1373,31 +1373,75 @@ function calculateTechnicalScore(
     reasons.push("السعر قريب من الدعم - الحذر من PUT");
   }
 
-  // 10. منع التقييم السالب
+  // 10. تأكيد استمرار الحركة عند التشبع
+
+  const oversold =
+    indicators.stochasticK <= 20;
+
+  const overbought =
+    indicators.stochasticK >= 80;
+
+  const bearishContinuation =
+    indicators.stochasticK < indicators.stochasticD &&
+    indicators.candleDirection === "BEARISH";
+
+  const bullishContinuation =
+    indicators.stochasticK > indicators.stochasticD &&
+    indicators.candleDirection === "BULLISH";
+
+  const oversoldConfirmed =
+    bearishContinuation ||
+    breakout.put.confirmed;
+
+  const overboughtConfirmed =
+    bullishContinuation ||
+    breakout.call.confirmed;
+
+  // 11. منع الدخول دون تأكيد التشبع
+  let blockPut = false;
+  let blockCall = false;
+
+  if (oversold && !oversoldConfirmed) {
+    blockPut = true;
+    reasons.push(
+      "تشبع بيعي دون تأكيد استمرار الهبوط - انتظار"
+    );
+  }
+
+  if (overbought && !overboughtConfirmed) {
+    blockCall = true;
+    reasons.push(
+      "تشبع شرائي دون تأكيد استمرار الصعود - انتظار"
+    );
+  }
+
+  // 12. منع التقييم السالب
   callScore = Math.max(0, Math.min(100, Math.round(callScore)));
   putScore = Math.max(0, Math.min(100, Math.round(putScore)));
 
-  // 11. تحديد الإشارة
+  // 13. تحديد الإشارة
   let direction = "WAIT";
   let score = Math.max(callScore, putScore);
 
   if (
     callScore >= 65 &&
     callScore - putScore >= 12 &&
-    !breakout.conflict
+    !breakout.conflict &&
+    !blockCall
   ) {
     direction = "CALL";
     score = callScore;
   } else if (
     putScore >= 65 &&
     putScore - callScore >= 12 &&
-    !breakout.conflict
+    !breakout.conflict &&
+    !blockPut
   ) {
     direction = "PUT";
     score = putScore;
   }
 
-  // 12. فلاتر منع الدخول
+  // 14. فلاتر منع الدخول
   if (indicators.adx < MIN_ADX) {
     direction = "WAIT";
     reasons.push("قوة الاتجاه أقل من الحد المطلوب");
