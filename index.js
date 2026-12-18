@@ -1181,6 +1181,7 @@ function calculateHigherTrend(candles) {
 // 12. تقييم قوة الإشارة من 100
 // ======================================================
 
+
 function calculateTechnicalScore(
   indicators,
   supportResistance,
@@ -1192,11 +1193,13 @@ function calculateTechnicalScore(
 
   const reasons = [];
 
-  // اتجاه المتوسطات المتحركة
+  // 1. توافق المتوسطات المتحركة
   if (indicators.ema9 > indicators.ema21) {
     callScore += 12;
+    reasons.push("تقاطع المتوسطات يدعم الصعود");
   } else if (indicators.ema9 < indicators.ema21) {
     putScore += 12;
+    reasons.push("تقاطع المتوسطات يدعم الهبوط");
   }
 
   if (indicators.ema21 > indicators.ema50) {
@@ -1211,14 +1214,29 @@ function calculateTechnicalScore(
     putScore += 7;
   }
 
-  // مؤشر RSI
+  // 2. توافق EMA 50 و EMA 200
+  if (indicators.ema50 > indicators.ema200) {
+    callScore += 5;
+    reasons.push("الاتجاه المتوسط يدعم الصعود");
+  } else if (indicators.ema50 < indicators.ema200) {
+    putScore += 5;
+    reasons.push("الاتجاه المتوسط يدعم الهبوط");
+  }
+
+  // 3. مؤشر RSI
   if (indicators.rsi >= 52 && indicators.rsi <= 68) {
     callScore += 10;
   } else if (indicators.rsi <= 48 && indicators.rsi >= 32) {
     putScore += 10;
+  } else if (indicators.rsi > 68) {
+    callScore -= 5;
+    reasons.push("RSI مرتفع ويحذر من الشراء المتأخر");
+  } else if (indicators.rsi < 32) {
+    putScore -= 5;
+    reasons.push("RSI منخفض ويحذر من البيع المتأخر");
   }
 
-  // قوة الاتجاه ADX
+  // 4. قوة الاتجاه ADX
   if (indicators.adx >= MIN_ADX) {
     if (indicators.plusDI > indicators.minusDI) {
       callScore += 12;
@@ -1227,34 +1245,48 @@ function calculateTechnicalScore(
     }
   }
 
-  // مؤشر Stochastic
+  // 5. فلتر Stochastic
   if (
     indicators.stochasticK > indicators.stochasticD &&
+    indicators.stochasticK >= 20 &&
     indicators.stochasticK < 80
   ) {
     callScore += 8;
   } else if (
     indicators.stochasticK < indicators.stochasticD &&
-    indicators.stochasticK > 20
+    indicators.stochasticK > 20 &&
+    indicators.stochasticK <= 80
   ) {
     putScore += 8;
   }
 
-  // شمعة التأكيد
+  if (indicators.stochasticK >= 80) {
+    callScore -= 8;
+    reasons.push("Stochastic في منطقة تشبع شرائي");
+  }
+
+  if (indicators.stochasticK <= 20) {
+    putScore -= 8;
+    reasons.push("Stochastic في منطقة تشبع بيعي");
+  }
+
+  // 6. تأكيد الشمعة
   if (indicators.candleDirection === "BULLISH") {
     callScore += 8;
   } else if (indicators.candleDirection === "BEARISH") {
     putScore += 8;
   }
 
-  // الاتجاه الأعلى
+  // 7. الاتجاه الأعلى
   if (higherTrend.direction === "BULLISH") {
     callScore += higherTrend.strength * 4;
+    reasons.push("الاتجاه الأعلى صاعد");
   } else if (higherTrend.direction === "BEARISH") {
     putScore += higherTrend.strength * 4;
+    reasons.push("الاتجاه الأعلى هابط");
   }
 
-  // الاختراق وإعادة الاختبار
+  // 8. الاختراق وإعادة الاختبار
   if (breakout.call.confirmed) {
     callScore += 15;
     reasons.push("اختراق مقاومة وإعادة اختبار");
@@ -1265,21 +1297,22 @@ function calculateTechnicalScore(
     reasons.push("كسر دعم وإعادة اختبار");
   }
 
-  // القرب من مستويات الدعم والمقاومة
-  if (supportResistance.nearSupport) {
-    callScore += 5;
-    reasons.push("السعر قريب من الدعم");
-  }
-
+  // 9. فلتر الدعم والمقاومة
   if (supportResistance.nearResistance) {
-    putScore += 5;
-    reasons.push("السعر قريب من المقاومة");
+    callScore -= 10;
+    reasons.push("السعر قريب من المقاومة - الحذر من CALL");
   }
 
-  // منع تضخيم التقييم
-  callScore = Math.min(100, Math.round(callScore));
-  putScore = Math.min(100, Math.round(putScore));
+  if (supportResistance.nearSupport) {
+    putScore -= 10;
+    reasons.push("السعر قريب من الدعم - الحذر من PUT");
+  }
 
+  // 10. منع التقييم السالب
+  callScore = Math.max(0, Math.min(100, Math.round(callScore)));
+  putScore = Math.max(0, Math.min(100, Math.round(putScore)));
+
+  // 11. تحديد الإشارة
   let direction = "WAIT";
   let score = Math.max(callScore, putScore);
 
@@ -1299,6 +1332,7 @@ function calculateTechnicalScore(
     score = putScore;
   }
 
+  // 12. فلاتر منع الدخول
   if (indicators.adx < MIN_ADX) {
     direction = "WAIT";
     reasons.push("قوة الاتجاه أقل من الحد المطلوب");
