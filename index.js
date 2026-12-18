@@ -821,39 +821,55 @@ function extractPivotLevels(candles, left = 3, right = 3) {
 // 8. تجميع مستويات السوق
 // ======================================================
 
-function getStructureLevels(candles, currentPrice) {
-  const pivots = extractPivotLevels(candles);
 
+function getStructureLevels(candles, currentPrice) {
+  const price = Number(currentPrice);
+
+  if (
+    !Array.isArray(candles) ||
+    !Number.isFinite(price) ||
+    price <= 0
+  ) {
+    throw new Error("بيانات السعر غير صالحة");
+  }
+
+  const pivots = extractPivotLevels(candles);
   const atr = calculateATR(candles, 14);
 
   const threshold = Math.max(
-    Number(currentPrice) * 0.0005,
-    Number.isFinite(atr) ? atr * 0.35 : 0
+    price * 0.0005,
+    Number.isFinite(atr) && atr > 0
+      ? atr * 0.35
+      : 0
   );
 
   function mergeLevels(levels) {
     const sorted = levels
-      .map(item => item.price)
-      .filter(Number.isFinite)
+      .map(item => Number(item.price))
+      .filter(
+        value =>
+          Number.isFinite(value) &&
+          value > 0
+      )
       .sort((a, b) => a - b);
 
     const merged = [];
 
-    for (const price of sorted) {
+    for (const levelPrice of sorted) {
       const last = merged[merged.length - 1];
 
       if (
         last &&
-        Math.abs(last.price - price) <= threshold
+        Math.abs(last.price - levelPrice) <= threshold
       ) {
         last.price =
-          (last.price * last.count + price) /
+          (last.price * last.count + levelPrice) /
           (last.count + 1);
 
         last.count++;
       } else {
         merged.push({
-          price,
+          price: levelPrice,
           count: 1
         });
       }
@@ -863,11 +879,11 @@ function getStructureLevels(candles, currentPrice) {
   }
 
   const supports = mergeLevels(pivots.supports)
-    .filter(level => level.price < currentPrice)
+    .filter(level => level.price < price)
     .sort((a, b) => b.price - a.price);
 
   const resistances = mergeLevels(pivots.resistances)
-    .filter(level => level.price > currentPrice)
+    .filter(level => level.price > price)
     .sort((a, b) => a.price - b.price);
 
   return {
@@ -876,7 +892,6 @@ function getStructureLevels(candles, currentPrice) {
     threshold
   };
 }
-
 
 // ======================================================
 // 9. حساب الدعم والمقاومة
