@@ -14,6 +14,7 @@ const TWELVE_DATA_API_KEY = process.env.TWELVE_DATA_API_KEY;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
 const PORT = process.env.PORT || 10000;
+const MIN_ADX = 20;
 const API_URL = "https://api.twelvedata.com";
 
 if (!BOT_TOKEN || !TWELVE_DATA_API_KEY) {
