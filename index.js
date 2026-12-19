@@ -1687,6 +1687,7 @@ async function getCurrentPrice(marketKey) {
 async function saveTradeV2(trade) {
   const record = {
     chat_id: String(trade.chatId),
+    market: "TEST",
     market_key: trade.marketKey,
     market_name: trade.marketName,
     symbol: trade.symbol,
