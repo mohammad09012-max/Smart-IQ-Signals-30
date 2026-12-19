@@ -1745,6 +1745,84 @@ async function updateTradeV2(trade) {
 
   return result;
 }
+
+async function sendSignalV2(chatId, marketKey, analysis) {
+  try {
+    if (
+      !analysis ||
+      !["CALL", "PUT"].includes(analysis.direction) ||
+      Number(analysis.score) < CONFIG.MIN_SIGNAL_SCORE
+    ) {
+      return false;
+    }
+
+    const candleTime =
+      analysis.indicators?.lastCandle?.time ||
+      analysis.analyzedAt ||
+      Date.now();
+
+    const signalKey =
+      `${chatId}_${marketKey}_${String(candleTime).replace(/[^a-zA-Z0-9]/g, "_")}`;
+
+    if (sentSignalsV2.has(signalKey)) {
+      return false;
+    }
+
+    const entryPrice = await getCurrentPrice(marketKey);
+
+    if (!Number.isFinite(Number(entryPrice))) {
+      console.error("تعذر الحصول على سعر الدخول:", marketKey);
+      return false;
+    }
+
+    const trade = {
+      chatId: String(chatId),
+      marketKey,
+      marketName: analysis.marketName,
+      symbol: analysis.symbol,
+      direction: analysis.direction,
+      signalKey,
+      entryPrice: Number(entryPrice),
+      exitPrice: null,
+      result: "PENDING",
+      score: Number(analysis.score),
+      createdAt: new Date().toISOString(),
+      expiresAt:
+        Date.now() + CONFIG.TRADE_DURATION_SECONDS * 1000,
+      priceDifference: null
+    };
+
+    const saved = await saveTradeV2(trade);
+
+    if (!saved || saved.success === false) {
+      console.error("لم يتم حفظ الصفقة في Supabase:", saved?.error);
+      await bot.sendMessage(
+        chatId,
+        "⚠️ تعذر تسجيل الإشارة في قاعدة البيانات، لذلك لم يتم إرسالها."
+      );
+      return false;
+    }
+
+    sentSignalsV2.add(signalKey);
+    activeTradesV2.set(signalKey, trade);
+    signalHistoryV2.push(trade);
+
+    const message =
+      `${buildReport(analysis)}\n\n` +
+      `🎯 سعر الدخول: ${trade.entryPrice}\n` +
+      `⏱ مدة الصفقة: ${CONFIG.TRADE_DURATION_SECONDS} ثانية\n` +
+      `📝 حالة التسجيل: تم الحفظ والمتابعة`;
+
+    await bot.sendMessage(chatId, message);
+
+    return true;
+
+  } catch (error) {
+    console.error("sendSignalV2 error:", error.message);
+    return false;
+  }
+}
+
 // ======================================================
 // 21. تقييم الصفقة بعد انتهاء المدة
 // ======================================================
