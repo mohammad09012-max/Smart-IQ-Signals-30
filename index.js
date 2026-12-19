@@ -13,6 +13,9 @@ const BOT_TOKEN = process.env.BOT_TOKEN;
 const TWELVE_DATA_API_KEY = process.env.TWELVE_DATA_API_KEY;
 const SUPABASE_URL = (process.env.SUPABASE_URL || "").replace(/\/$/, "");
 const SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY;
+const SUPABASE_ENABLED = Boolean(
+  SUPABASE_URL && SUPABASE_SECRET_KEY
+);
 const PORT = process.env.PORT || 10000;
 const MIN_ADX = 20;
 const TRADE_DURATION = "دقيقة واحدة";
@@ -159,6 +162,7 @@ function makeSignalKey(marketKey, setupKey) {
 function supabaseHeaders(extra = {}) {
   return {
     apikey: SUPABASE_SECRET_KEY,
+    Authorization: `Bearer ${SUPABASE_SECRET_KEY}`,
     "Content-Type": "application/json",
     ...extra
   };
@@ -1682,16 +1686,18 @@ async function getCurrentPrice(marketKey) {
 
 async function saveTradeV2(trade) {
   const record = {
-    "Chat-id": String(trade.chatId),
-    "Signal-key": trade.signalKey,
-    "Market": trade.marketName,
-    "Symbol": trade.symbol,
-    "Direction": trade.direction,
-    "Entry-price": trade.entryPrice,
-    "Exit-price": null,
-    "Result": "PENDING",
-    "Score": trade.score,
-    "Created-at": trade.createdAt
+    chat_id: String(trade.chatId),
+    market_key: trade.marketKey,
+    market_name: trade.marketName,
+    symbol: trade.symbol,
+    signal_type: trade.direction,
+    signal_key: trade.signalKey,
+    entry_price: trade.entryPrice,
+    exit_price: null,
+    result: "PENDING",
+    score: trade.score,
+    duration_seconds: CONFIG.TRADE_DURATION_SECONDS,
+    created_at: trade.createdAt
   };
 
   const result = await supabaseInsert(
@@ -1701,7 +1707,7 @@ async function saveTradeV2(trade) {
 
   if (!result.success) {
     console.error(
-      "لم يتم حفظ الصفقة في Supabase:",
+      "فشل حفظ الصفقة:",
       result.error || result.message
     );
   }
@@ -1716,110 +1722,29 @@ async function saveTradeV2(trade) {
 
 async function updateTradeV2(trade) {
   const updateData = {
-    "Exit-price": trade.exitPrice,
-    "Result": trade.result,
-    "Price-difference": trade.priceDifference,
-    "Completed-at": new Date().toISOString()
+    exit_price: trade.exitPrice,
+    result: trade.result,
+    price_difference: trade.priceDifference,
+    completed_at: new Date().toISOString()
   };
 
   const result = await supabaseUpdate(
     "trade_results",
     {
-      "Chat-id": String(trade.chatId),
-      "Signal-key": trade.signalKey
+      signal_key: trade.signalKey
     },
     updateData
   );
 
   if (!result.success) {
     console.error(
-      "تعذر تحديث نتيجة الصفقة:",
+      "فشل تحديث نتيجة الصفقة:",
       result.error || result.message
     );
   }
 
   return result;
 }
-
-
-// ======================================================
-// 20. إرسال الإشارة للمستخدم
-// ======================================================
-
-async function sendSignalV2(chatId, marketKey, analysis) {
-  if (!analysis || analysis.direction === "WAIT") {
-    return false;
-  }
-
-  const signalKey =
-    `${chatId}_${marketKey}_${Math.floor(Date.now() / 60000)}`;
-
-  if (sentSignalsV2.has(signalKey)) {
-    return false;
-  }
-
-  let entryPrice;
-
-  try {
-    entryPrice = await getCurrentPrice(marketKey);
-  } catch (error) {
-    console.error("تعذر تحديد سعر الدخول:", error.message);
-    return false;
-  }
-
-  const trade = {
-    chatId,
-    marketKey,
-    marketName: analysis.marketName,
-    symbol: analysis.symbol,
-    direction: analysis.direction,
-    score: analysis.score,
-    entryPrice,
-    exitPrice: null,
-    result: "PENDING",
-    priceDifference: null,
-    signalKey,
-    createdAt: new Date().toISOString(),
-    expiresAt: Date.now() + TRADE_DURATION_MS
-  };
-
-  const directionText =
-    trade.direction === "CALL"
-      ? "🟢 CALL - شراء"
-      : "🔴 PUT - بيع";
-
-  const message = [
-    "🚨 إشارة تداول جديدة",
-    "",
-    `السوق: ${trade.marketName}`,
-    `الرمز: ${trade.symbol}`,
-    `الاتجاه: ${directionText}`,
-    `سعر الدخول: ${formatPrice(entryPrice)}`,
-    `التقييم الفني: ${trade.score}/100`,
-    "مدة الصفقة المقترحة: دقيقة واحدة",
-    "",
-    "⚠️ الإشارة احتمالية وليست ضماناً للربح.",
-    "تأكد من مطابقة السعر ومدة الصفقة في منصتك."
-  ].join("\n");
-
-  try {
-    await bot.sendMessage(chatId, message);
-
-    sentSignalsV2.add(signalKey);
-    activeTradesV2.set(signalKey, trade);
-    signalHistoryV2.push(trade);
-
-    await saveTradeV2(trade);
-
-    return true;
-
-  } catch (error) {
-    console.error("خطأ إرسال الإشارة:", error.message);
-    return false;
-  }
-}
-
-
 // ======================================================
 // 21. تقييم الصفقة بعد انتهاء المدة
 // ======================================================
