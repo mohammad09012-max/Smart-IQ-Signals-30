@@ -2257,6 +2257,25 @@ bot.onText(/^\/myid$/, async msg => {
   );
 });
 
+bot.onText(/^\/status(?:@\w+)?$/, async msg => {
+  const chatId = msg.chat.id;
+
+  const statusMessage = [
+    "📊 SMART IQ SIGNALS 30",
+    "",
+    "🟢 حالة البوت: يعمل",
+    "📡 استقبال الأوامر: نشط",
+    `📍 السوق المحدد: ${selectedMarketV2}`,
+    `📈 الأسواق المتاحة: ${Object.keys(MARKETS).length}`,
+    `🔔 المراقبة: ${monitorIntervalV2 ? "نشطة" : "غير نشطة"}`,
+    "",
+    "✅ النظام جاهز لاستقبال الأوامر."
+  ].join("\n");
+
+  await bot.sendMessage(chatId, statusMessage);
+});
+
+
 
 bot.onText(/^\/markets$/, async msg => {
   const lines = Object.entries(MARKETS).map(
