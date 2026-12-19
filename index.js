@@ -325,15 +325,64 @@ async function getStatisticsFromSupabase(chatId) {
     ? (wins / decisiveTrades) * 100
     : 0;
 
+  // تجميع النتائج حسب السوق
+  const marketStats = {};
+
+  for (const trade of trades) {
+    const key =
+      trade.market_key ||
+      trade.market_name ||
+      trade.symbol ||
+      "UNKNOWN";
+
+    if (!marketStats[key]) {
+      marketStats[key] = {
+        name: trade.market_name || key,
+        symbol: trade.symbol || "",
+        wins: 0,
+        losses: 0,
+        draws: 0
+      };
+    }
+
+    if (trade.result === "WIN") {
+      marketStats[key].wins++;
+    } else if (trade.result === "LOSS") {
+      marketStats[key].losses++;
+    } else if (trade.result === "DRAW") {
+      marketStats[key].draws++;
+    }
+  }
+
+  const markets = Object.values(marketStats).map(
+    market => {
+      const marketTotal =
+        market.wins + market.losses + market.draws;
+
+      const decisive =
+        market.wins + market.losses;
+
+      return {
+        ...market,
+        total: marketTotal,
+        winRate: decisive > 0
+          ? (market.wins / decisive) * 100
+          : 0
+      };
+    }
+  );
+
   return {
     success: true,
     total,
     wins,
     losses,
     draws,
-    winRate
+    winRate,
+    markets
   };
 }
+
 
 
 
