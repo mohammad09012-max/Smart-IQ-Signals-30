@@ -2249,6 +2249,77 @@ bot.onText(/^\/status$/, async msg => {
   await bot.sendMessage(msg.chat.id, message);
 });
 
+// ======================================================
+// اختبار مباشر لاتصال Supabase
+// ======================================================
+
+bot.onText(/^\/testdb$/, async msg => {
+  const chatId = msg.chat.id;
+
+  await bot.sendMessage(
+    chatId,
+    "🔄 جارٍ اختبار الاتصال والحفظ في Supabase..."
+  );
+
+  const testKey = `TEST_DB_${chatId}_${Date.now()}`;
+
+  const testRecord = {
+    chat_id: String(chatId),
+    market_key: "TEST",
+    market_name: "اختبار قاعدة البيانات",
+    symbol: "TEST",
+    signal_type: "TEST",
+    signal_key: testKey,
+    entry_price: 1,
+    exit_price: null,
+    result: "TEST",
+    score: 0,
+    duration_seconds: 0,
+    created_at: new Date().toISOString()
+  };
+
+  const result = await supabaseInsert(
+    "trade_results",
+    testRecord
+  );
+
+  if (result.success) {
+    await bot.sendMessage(
+      chatId,
+      [
+        "✅ نجح اختبار Supabase!",
+        "",
+        "تم الاتصال بقاعدة البيانات.",
+        "تم إدخال سجل تجريبي بنجاح.",
+        "",
+        `رقم الاختبار: ${testKey}`,
+        "",
+        "افتح جدول trade_results للتحقق من ظهور السجل."
+      ].join("\n")
+    );
+
+    console.log("Supabase TEST SUCCESS:", testKey);
+
+  } else {
+    const errorText = JSON.stringify(
+      result.error || result.message
+    );
+
+    await bot.sendMessage(
+      chatId,
+      [
+        "❌ فشل اختبار Supabase.",
+        "",
+        "تفاصيل الخطأ:",
+        errorText.slice(0, 3000)
+      ].join("\n")
+    );
+
+    console.error("Supabase TEST FAILED:", result.error);
+  }
+});
+
+
 
 // ======================================================
 // 27. معالجة أخطاء Telegram
