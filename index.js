@@ -291,6 +291,51 @@ async function supabaseGet(table, filters = {}) {
   }
 }
 
+async function getStatisticsFromSupabase(chatId) {
+  const response = await supabaseGet("trade_results", {
+    chat_id: `eq.${chatId}`,
+    result: "in.(WIN,LOSS,DRAW)"
+  });
+
+  if (!response.success) {
+    return {
+      success: false,
+      error: response.error || "تعذر قراءة بيانات Supabase"
+    };
+  }
+
+  const trades = response.data || [];
+
+  const wins = trades.filter(
+    trade => trade.result === "WIN"
+  ).length;
+
+  const losses = trades.filter(
+    trade => trade.result === "LOSS"
+  ).length;
+
+  const draws = trades.filter(
+    trade => trade.result === "DRAW"
+  ).length;
+
+  const total = wins + losses + draws;
+  const decisiveTrades = wins + losses;
+
+  const winRate = decisiveTrades > 0
+    ? (wins / decisiveTrades) * 100
+    : 0;
+
+  return {
+    success: true,
+    total,
+    wins,
+    losses,
+    draws,
+    winRate
+  };
+}
+
+
 
 // ======================================================
 // 5. جلب الشموع من Twelve Data
@@ -2257,22 +2302,35 @@ bot.onText(/^\/history$/, async msg => {
 });
 
 
-bot.onText(/^\/status$/, async msg => {
+bot.onText(/^\/stats$/, async msg => {
+  const stats = await getStatisticsFromSupabase(
+    msg.chat.id
+  );
+
+  if (!stats.success) {
+    await bot.sendMessage(
+      msg.chat.id,
+      "❌ تعذر جلب الإحصائيات من Supabase. حاول لاحقاً."
+    );
+    return;
+  }
+
   const message = [
-    "🤖 حالة SMART IQ SIGNALS 30",
+    "📊 إحصائيات SMART IQ SIGNALS 30",
     "",
-    `السوق المحدد: ${selectedMarketV2}`,
-    `عدد الأسواق: ${Object.keys(MARKETS).length}`,
-    `الصفقات قيد المتابعة: ${activeTradesV2.size}`,
-    `المراقبة: ${monitorTimerV2 ? "تعمل" : "متوقفة"}`,
-    `Supabase: ${SUPABASE_ENABLED ? "الإعدادات موجودة" : "غير مهيأة"}`,
-    "مصدر الأسعار: Twelve Data",
+    `إجمالي الصفقات المكتملة: ${stats.total}`,
+    `🟢 الرابحة: ${stats.wins}`,
+    `🔴 الخاسرة: ${stats.losses}`,
+    `⚪ التعادل: ${stats.draws}`,
+    `📈 نسبة الفوز: ${stats.winRate.toFixed(2)}%`,
     "",
-    "وجود إعدادات Supabase لا يعني أن الاتصال تم اختباره بنجاح."
+    "📡 مصدر الإحصائيات: Supabase",
+    "نسبة الفوز محسوبة دون احتساب صفقات التعادل."
   ].join("\n");
 
   await bot.sendMessage(msg.chat.id, message);
 });
+
 
 // ======================================================
 // اختبار مباشر لاتصال Supabase
