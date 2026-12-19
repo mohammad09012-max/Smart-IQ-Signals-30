@@ -1828,6 +1828,7 @@ async function sendSignalV2(chatId, marketKey, analysis) {
 // 21. تقييم الصفقة بعد انتهاء المدة
 // ======================================================
 
+
 async function evaluateTradeV2(signalKey) {
   const trade = activeTradesV2.get(signalKey);
 
@@ -1843,6 +1844,11 @@ async function evaluateTradeV2(signalKey) {
 
   try {
     exitPrice = await getCurrentPrice(trade.marketKey);
+
+    if (!Number.isFinite(Number(exitPrice))) {
+      throw new Error("سعر الانتهاء غير صالح");
+    }
+
   } catch (error) {
     console.error(
       "تعذر جلب سعر انتهاء الصفقة:",
@@ -1851,13 +1857,12 @@ async function evaluateTradeV2(signalKey) {
     return;
   }
 
-  trade.exitPrice = exitPrice;
+  trade.exitPrice = Number(exitPrice);
 
-  // فرق السعر يحسب وفق اتجاه الصفقة
   const priceDifference =
     trade.direction === "PUT"
-      ? trade.entryPrice - exitPrice
-      : exitPrice - trade.entryPrice;
+      ? trade.entryPrice - trade.exitPrice
+      : trade.exitPrice - trade.entryPrice;
 
   trade.priceDifference = priceDifference;
 
@@ -1869,7 +1874,18 @@ async function evaluateTradeV2(signalKey) {
     trade.result = "DRAW";
   }
 
-  await updateTradeV2(trade);
+  // تحديث قاعدة البيانات أولاً
+  const dbResult = await updateTradeV2(trade);
+
+  if (!dbResult.success) {
+    console.error(
+      "لم يتم تأكيد تحديث Supabase. ستبقى الصفقة قيد المتابعة:",
+      dbResult.error || dbResult.message
+    );
+
+    trade.result = "PENDING";
+    return;
+  }
 
   const resultText = {
     WIN: "🟢 رابحة وفق حركة السعر",
@@ -1878,29 +1894,37 @@ async function evaluateTradeV2(signalKey) {
   };
 
   const report = [
-    "📋 نتيجة الصفقة",
+    "📋 نتيجة الصفقة - SMART IQ SIGNALS 30",
     "",
     `السوق: ${trade.marketName}`,
+    `الرمز: ${trade.symbol}`,
     `الاتجاه: ${trade.direction}`,
+    "",
     `سعر الدخول: ${formatPrice(trade.entryPrice)}`,
-    `سعر الانتهاء: ${formatPrice(exitPrice)}`,
+    `سعر الانتهاء: ${formatPrice(trade.exitPrice)}`,
     `فرق السعر: ${formatPrice(priceDifference)}`,
+    "",
+    `مدة الصفقة: ${CONFIG.TRADE_DURATION_SECONDS} ثانية`,
     "",
     resultText[trade.result],
     "",
-    "ملاحظة: النتيجة مبنية على مقارنة السعرين،",
-    "وليست حساباً للربح النقدي الفعلي أو عائد المنصة."
+    "✅ تم تحديث النتيجة في Supabase",
+    "",
+    "ملاحظة: النتيجة حسب حركة السعر فقط،",
+    "وليست الربح النقدي الفعلي."
   ].join("\n");
 
   try {
     await bot.sendMessage(trade.chatId, report);
   } catch (error) {
-    console.error("تعذر إرسال تقرير النتيجة:", error.message);
+    console.error(
+      "تعذر إرسال تقرير النتيجة:",
+      error.message
+    );
   }
 
   activeTradesV2.delete(signalKey);
 }
-
 
 // ======================================================
 // 22. فحص الصفقات المنتهية
