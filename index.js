@@ -291,11 +291,146 @@ async function supabaseGet(table, filters = {}) {
   }
 }
 
-const response = await supabaseGet("trade_results", {
-  chat_id: `eq.${chatId}`,
-  result: "in.(WIN,LOSS,DRAW)",
-  market: "neq.TEST"
-});
+
+async function getStatisticsFromSupabase(chatId) {
+  if (!SUPABASE_ENABLED) {
+    return {
+      success: false,
+      message: "Supabase غير مهيأة"
+    };
+  }
+
+  try {
+    const allTrades = [];
+    const pageSize = 1000;
+    let offset = 0;
+
+    // جلب السجلات على دفعات
+    while (true) {
+      const params = new URLSearchParams();
+
+      params.append(
+        "select",
+        "chat_id,market,market_key,market_name,symbol,result"
+      );
+
+      params.append("chat_id", `eq.${chatId}`);
+      params.append("result", "in.(WIN,LOSS,DRAW)");
+      params.append("market", "neq.TEST");
+      params.append("order", "created_at.asc");
+
+      const response = await axios.get(
+        `${SUPABASE_URL}/rest/v1/trade_results?${params.toString()}`,
+        {
+          headers: supabaseHeaders({
+            "Range-Unit": "items",
+            Range: `${offset}-${offset + pageSize - 1}`
+          }),
+          timeout: 20000
+        }
+      );
+
+      if (!Array.isArray(response.data)) {
+        throw new Error("صيغة بيانات الإحصائيات غير صحيحة");
+      }
+
+      allTrades.push(...response.data);
+
+      if (response.data.length < pageSize) {
+        break;
+      }
+
+      offset += pageSize;
+    }
+
+    // حساب النتائج الإجمالية
+    const wins = allTrades.filter(
+      trade => trade.result === "WIN"
+    ).length;
+
+    const losses = allTrades.filter(
+      trade => trade.result === "LOSS"
+    ).length;
+
+    const draws = allTrades.filter(
+      trade => trade.result === "DRAW"
+    ).length;
+
+    const total = wins + losses + draws;
+
+    // نسبة الفوز لا تشمل صفقات التعادل
+    const completedDecisiveTrades = wins + losses;
+
+    const winRate = completedDecisiveTrades > 0
+      ? (wins / completedDecisiveTrades) * 100
+      : 0;
+
+    // تجميع النتائج حسب السوق
+    const marketGroups = new Map();
+
+    for (const trade of allTrades) {
+      const key = trade.market_key || trade.symbol || trade.market;
+
+      if (!marketGroups.has(key)) {
+        marketGroups.set(key, {
+          name: trade.market_name || trade.market || key,
+          symbol: trade.symbol || "غير محدد",
+          wins: 0,
+          losses: 0,
+          draws: 0,
+          total: 0
+        });
+      }
+
+      const market = marketGroups.get(key);
+
+      if (trade.result === "WIN") {
+        market.wins++;
+      } else if (trade.result === "LOSS") {
+        market.losses++;
+      } else if (trade.result === "DRAW") {
+        market.draws++;
+      }
+
+      market.total++;
+    }
+
+    const markets = Array.from(
+      marketGroups.values()
+    ).map(market => {
+      const decisive = market.wins + market.losses;
+
+      return {
+        ...market,
+        winRate: decisive > 0
+          ? (market.wins / decisive) * 100
+          : 0
+      };
+    });
+
+    return {
+      success: true,
+      total,
+      wins,
+      losses,
+      draws,
+      winRate,
+      markets
+    };
+
+  } catch (error) {
+    console.error(
+      "Get Statistics From Supabase Error:",
+      error.response?.data || error.message
+    );
+
+    return {
+      success: false,
+      message: error.response?.data || error.message
+    };
+  }
+}
+
 
 
 
