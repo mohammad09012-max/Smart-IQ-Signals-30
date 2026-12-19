@@ -1687,7 +1687,7 @@ async function getCurrentPrice(marketKey) {
 async function saveTradeV2(trade) {
   const record = {
     chat_id: String(trade.chatId),
-    market: "TEST",
+    market: trade.marketName,
     market_key: trade.marketKey,
     market_name: trade.marketName,
     symbol: trade.symbol,
@@ -2266,6 +2266,7 @@ bot.onText(/^\/testdb$/, async msg => {
 
   const testRecord = {
     chat_id: String(chatId),
+    market: "TEST",
     market_key: "TEST",
     market_name: "اختبار قاعدة البيانات",
     symbol: "TEST",
