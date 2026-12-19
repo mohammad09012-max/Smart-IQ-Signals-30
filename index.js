@@ -2294,21 +2294,58 @@ bot.onText(/^\/stopmonitor$/, async msg => {
 
 
 bot.onText(/^\/stats$/, async msg => {
-  const stats = getStatisticsV2(msg.chat.id);
+  const stats = await getStatisticsFromSupabase(
+    msg.chat.id
+  );
+
+  if (!stats.success) {
+    await bot.sendMessage(
+      msg.chat.id,
+      "❌ تعذر جلب الإحصائيات من Supabase."
+    );
+    return;
+  }
 
   const message = [
     "📊 إحصائيات SMART IQ SIGNALS 30",
     "",
-    `إجمالي الصفقات المكتملة: ${stats.total}`,
-    `الرابحة: ${stats.wins}`,
-    `الخاسرة: ${stats.losses}`,
-    `التعادل: ${stats.draws}`,
-    `نسبة الفوز: ${stats.winRate.toFixed(2)}%`,
+    `إجمالي الصفقات: ${stats.total}`,
+    `🟢 الرابحة: ${stats.wins}`,
+    `🔴 الخاسرة: ${stats.losses}`,
+    `⚪ التعادل: ${stats.draws}`,
+    `📈 نسبة الفوز: ${stats.winRate.toFixed(2)}%`,
     "",
-    "الإحصائيات تخص الصفقات المسجلة في ذاكرة التشغيل الحالية."
-  ].join("\n");
+    "━━━━━━━━━━━━━━━━",
+    "📊 أداء الأسواق",
+    "━━━━━━━━━━━━━━━━"
+  ];
 
-  await bot.sendMessage(msg.chat.id, message);
+  if (stats.markets.length === 0) {
+    message.push("لا توجد نتائج مسجلة للأسواق.");
+  } else {
+    for (const market of stats.markets) {
+      message.push(
+        "",
+        `📍 ${market.name} (${market.symbol})`,
+        `إجمالي الصفقات: ${market.total}`,
+        `🟢 رابحة: ${market.wins}`,
+        `🔴 خاسرة: ${market.losses}`,
+        `⚪ تعادل: ${market.draws}`,
+        `📈 نسبة الفوز: ${market.winRate.toFixed(2)}%`
+      );
+    }
+  }
+
+  message.push(
+    "",
+    "📡 مصدر البيانات: Supabase",
+    "نسبة الفوز لا تشمل صفقات التعادل."
+  );
+
+  await bot.sendMessage(
+    msg.chat.id,
+    message.join("\n")
+  );
 });
 
 
