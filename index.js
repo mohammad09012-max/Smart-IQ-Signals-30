@@ -2321,6 +2321,37 @@ bot.onText(/^\/testdb$/, async msg => {
   }
 });
 
+// ======================================================
+// اختبار تحديث سجل Supabase
+// ======================================================
+
+bot.onText(/^\/testupdate$/, async msg => {
+  const chatId = msg.chat.id;
+
+  const testKey = `TEST_DB_${chatId}_1797689404460`;
+
+  const testTrade = {
+    signalKey: testKey,
+    exitPrice: 2,
+    result: "WIN",
+    priceDifference: 1
+  };
+
+  const result = await updateTradeV2(testTrade);
+
+  if (result.success) {
+    await bot.sendMessage(
+      chatId,
+      "✅ نجح اختبار تحديث Supabase!\n\nتم تحديث السجل التجريبي بنجاح."
+    );
+  } else {
+    await bot.sendMessage(
+      chatId,
+      "❌ فشل اختبار التحديث:\n\n" +
+      JSON.stringify(result.error || result.message).slice(0, 2500)
+    );
+  }
+});
 
 
 // ======================================================
